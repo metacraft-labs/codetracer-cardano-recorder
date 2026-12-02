@@ -1,10 +1,12 @@
 # Cross-repo siblings cloned by setup-dev-env (clone-siblings), each at the
-# revision this commit's committed repro.lock pins for it -- the develop-set
-# siblings `repro lock refresh` records from the workspace manifest's
-# `depends` edges. To move a pin, check the sibling out at the new revision,
+# revision this commit's committed repro.lock pins for it -- the siblings
+# repro.nim names in `uses:` or `pinned:`, which `repro lock refresh` records.
+# To move a pin, check the sibling out at the new revision,
 # run `repro lock refresh` and commit repro.lock. Do not add `=<ref>` here.
 codetracer-trace-format
 codetracer-trace-format-nim
+nim-stew
+nim-results
 # The Aiken standard library, at aiken-lang rather than metacraft-labs. Its pin
 # comes from repro.lock like the others. tests/test_corpus_is_valid_aiken.rs
 # compiles test-programs/aiken/ against it.
