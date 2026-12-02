@@ -95,9 +95,15 @@
 #
 # Reading the pin
 # ---------------
-# `repro.lock` is TOML whose `deps` is a one-line array of inline tables. The
-# dev shell has no python3, so the record is selected with grep: each inline
-# table is isolated, and the one whose `name` KEY is exactly
+# `repro.lock` is TOML whose `deps` is an array of inline tables, written in
+# one of two layouts: the whole array on the `deps = [` line, or one inline
+# table per line between a `deps = [` line and a line that is exactly `]`.
+# Both are read, because the managed commit hook rewrites the lock and has
+# moved it from the first layout to the second; which one a commit carries
+# depends on which `repro` last wrote it. The dev shell has no python3, so the
+# array's text is cut out with awk (an array that is never closed is a parse
+# failure), and the record is selected with grep: each inline table is
+# isolated, and the one whose `name` KEY is exactly
 # `codetracer-trace-format` is taken. Matching the bare string would also hit
 # the self record's `depends = "...,codetracer-trace-format,..."`. Anything
 # other than exactly one such record with one 40-hex `revision` is a hard
@@ -184,8 +190,18 @@ DEPS_LINES="$(grep -cE '^deps = \[' "${REPO_ROOT}/repro.lock" || true)"
 [[ "${DEPS_LINES}" == "1" ]] || fail \
   "expected exactly one 'deps = [' line in repro.lock, found ${DEPS_LINES}. The lock layout changed; update this check's parser. This is a parse failure, NOT a statement about Cargo.lock."
 
-RECORDS="$(grep -E '^deps = \[' "${REPO_ROOT}/repro.lock" |
-  grep -oE '\{[^{}]*\}' |
+# The text of the whole `deps` array, in either layout: from the `deps = [`
+# line through the line that closes it, which is that same line when it ends
+# with `]` and otherwise the first later line that is exactly `]`. awk exits 3
+# when no line closes the array.
+DEPS_TEXT="$(awk '
+  !open && /^deps = \[/ { open = 1; print; if (/\]$/) { closed = 1; exit } next }
+  open { print; if (/^\]$/) { closed = 1; exit } }
+  END { if (!closed) exit 3 }
+' "${REPO_ROOT}/repro.lock")" || fail \
+  "the 'deps = [' array in repro.lock is never closed by a line that is exactly ']'. The lock layout changed; update this check's parser. This is a parse failure, NOT a statement about Cargo.lock."
+
+RECORDS="$(grep -oE '\{[^{}]*\}' <<< "${DEPS_TEXT}" |
   grep -E "(\{ *|, *)name = \"${SIBLING_NAME}\" *(,|\})" || true)"
 RECORD_COUNT="$(grep -c . <<< "${RECORDS}" || true)"
 [[ "${RECORD_COUNT}" == "1" ]] || fail \
