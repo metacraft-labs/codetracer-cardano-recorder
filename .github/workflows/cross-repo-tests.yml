@@ -87,12 +87,21 @@ jobs:
           attic-token: ${{ secrets.ATTIC_TOKEN }}
           attic-cache: ${{ vars.ATTIC_CACHE }}
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
+          # `metacraft-labs/aiken`: "Record Aiken trace fixture" builds this
+          # recorder, whose Cargo.toml reads `uplc` and `aiken-lang` by path
+          # from ../aiken/crates/, so cargo fails during manifest resolution
+          # without the fork. It is spelled `owner/name` because the NAME half
+          # is both the clone directory and the repro.lock key (see
+          # .github/sibling-repos). `aiken-lang/stdlib` is not listed: only
+          # tests/test_corpus_is_valid_aiken.rs reads ../stdlib, and this job
+          # runs no cargo tests.
           siblings: |
             codetracer=${{ github.event.inputs.codetracer_ref || github.event.client_payload.codetracer_ref }}
             codetracer-vscode-extension=${{ github.event.inputs.vscode_extension_ref || github.event.client_payload.vscode_extension_ref }}
             codetracer-trace-format
             codetracer-trace-format-nim
             nix-blockchain-development
+            metacraft-labs/aiken
 
       - name: Provide codetracer-trace-format into codetracer/libs (CI override)
         # The codetracer Build step below uses
