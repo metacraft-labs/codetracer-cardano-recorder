@@ -1,11 +1,21 @@
 # Cross-repo siblings cloned by setup-dev-env (clone-siblings), each at the
-# revision this commit's committed repro.lock pins for it -- the develop-set
-# siblings `repro lock refresh` records from the workspace manifest's
-# `depends` edges. To move a pin, check the sibling out at the new revision,
+# revision this commit's committed repro.lock pins for it -- the siblings
+# repro.nim names in `uses:` or `pinned:`, which `repro lock refresh` records.
+# To move a pin, check the sibling out at the new revision,
 # run `repro lock refresh` and commit repro.lock. Do not add `=<ref>` here.
 codetracer-trace-format
 codetracer-trace-format-nim
+nim-stew
+nim-results
 # The Aiken standard library, at aiken-lang rather than metacraft-labs. Its pin
 # comes from repro.lock like the others. tests/test_corpus_is_valid_aiken.rs
 # compiles test-programs/aiken/ against it.
 aiken-lang/stdlib
+# The Metacraft Aiken fork, cloned into `../aiken` because that is both the
+# workspace-lock key and the directory `clone-siblings` derives from the NAME
+# half of this entry. `Cargo.toml` takes `uplc` and `aiken-lang` from it by
+# path (`../aiken/crates/{uplc,aiken-lang}`), so `cargo metadata` fails before
+# compilation on any job without it. Its pin comes from repro.lock like the
+# others. `windows-build.yml` passes an explicit `siblings:` list instead of
+# reading this file, so it names the fork there too.
+metacraft-labs/aiken

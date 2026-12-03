@@ -1,0 +1,32 @@
+# Windows MSVC: use Rust's v0 symbol mangling instead of the legacy scheme.
+#
+# Why: the MSVC linker writes every external symbol into the PDB as a public
+# symbol record, and a CodeView record's length is a 16-bit field. A symbol
+# name longer than about 65,520 bytes cannot be stored, and link.exe stops with
+#
+#     LINK : fatal error LNK1318: Unexpected PDB error; LIMIT (12) ''
+#
+# `aiken-lang`'s expression parser is a deeply nested chumsky combinator type,
+# and the legacy scheme spells the drop glue for it with the whole concrete type
+# in the symbol name (`core::ptr::drop_in_place<chumsky::combinator::Foldr<...>>`).
+# Measured on Windows x64, Rust 1.92, MSVC 14.44.35207: the legacy-mangled
+# `aiken-lang` rlib defines 36 symbols longer than 65,000 bytes (the longest is
+# 72,593), and every binary that links the parser fails with LNK1318 -- the
+# recorder itself and each test that links it, whatever the debuginfo level,
+# because the public-symbol records are written even with `debug = 0`. A
+# one-line program whose `#[export_name]` is 65,536 bytes long reproduces it;
+# 65,520 links. v0 mangling refers back to repeated paths and types instead of
+# spelling them out again, which brings the longest `aiken-lang` symbol down to
+# 6,746 bytes, and every target links.
+#
+# The flag has been stable since Rust 1.59 and rustc-demangle, which formats
+# Rust backtraces, reads v0 names. It is limited to MSVC targets because the
+# PDB is where the record limit is; other targets keep the default scheme.
+# `/PDBPAGESIZE:8192` does not help: it raises the PDB's size limits, not the
+# record-length limit (measured with the same one-line program).
+#
+# Note that a RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS environment variable replaces
+# these flags rather than adding to them; a lane that sets one must carry the
+# flag itself.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "symbol-mangling-version=v0"]

@@ -17,23 +17,76 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 num-bigint = "0.4"
 num-traits = "0.2"
-uplc = "1.1.21"
+# CXP-ADA-1: the recorder must observe script execution *inside* the chain's
+# own evaluator, which requires the public CEK stepping API
+# (`Machine::get_initial_machine_state` / `Machine::step`, plus public
+# `MachineState` / `Context` / `Env`).  That API is not in the crates.io
+# release, so the dependency points at the workspace fork, where it landed as
+# `baeb591a` and is an ancestor of `origin/codetracer`.  The fork is the same
+# version (1.1.21) as the registry crate, so this is a drop-in redirect.
+#
+# THE DIRECTORY IS `aiken`, NOT `metacraft-aiken-fork`. The workspace manifest
+# fragment `repos/aiken.toml` declares the fork as repo `aiken`, and
+# `clone-siblings` uses the NAME half of a `.github/sibling-repos` entry as
+# BOTH the workspace-lock key and the directory it clones into. While the
+# fragment's `path` said `metacraft-aiken-fork`, CI cloned `metacraft-labs/
+# aiken` into `../aiken` and these path deps named a directory that was never
+# created, so `cargo metadata` failed before compilation. The two now agree.
+uplc = { path = "../aiken/crates/uplc" }
+# CXP-ADA-1 deliverable 3: the compiler must actually be invoked, so the
+# artifact this recorder executes is the artifact the compiler produced rather
+# than one of our own parsing. The whole front-end this needs — the lexer and
+# parser (`parser::module`), the type checker (`UntypedModule::infer`), the
+# prelude (`builtins::{prelude, plutus, prelude_functions, prelude_data_types}`)
+# and the code generator (`CodeGenerator::generate_raw`) — is public in
+# `aiken-lang`, so this is the whole dependency and `aiken-project` is NOT
+# needed.
+#
+# THAT WAS MEASURED, not assumed, because the cost differs by a factor of
+# seven: `Cargo.lock` carries 269 packages without either, 301 with
+# `aiken-lang` (+32) and 479 with `aiken-project` as well (+210 — it pulls
+# `reqwest`, `tokio`, `zip`, `askama`, `notify`, `rayon` and miette's fancy
+# reporter for a project/validator/blueprint pipeline this repo has no subject
+# for: there is no `aiken.toml` anywhere in it and the corpus is 19 bare
+# modules).
+#
+# Same fork and same version (1.1.21) as the `uplc` path dep above, so the two
+# resolve to one checkout. CI gets that checkout from the `metacraft-labs/aiken`
+# entry in `.github/sibling-repos` (and, for the one workflow that passes an
+# explicit `siblings:` list instead of reading that file, from that list) at the
+# revision this commit's `repro.lock` pins for repo `aiken`.
+aiken-lang = { path = "../aiken/crates/aiken-lang" }
 hex = "0.4"
+# Named directly because `aiken-lang`'s own API is in terms of it:
+# `TypedModule::register_definitions` and `CodeGenerator::new` take
+# `IndexMap`s, so a consumer has to be able to spell the type. Pinned to the
+# 1.x line `aiken-lang` uses, so this adds a dependency EDGE and not a version
+# — `Cargo.lock` already carried indexmap 1.9.3 once `aiken-lang` was added.
+indexmap = "1.9"
 pallas-primitives = "0.33"
 pallas-codec = "0.33"
+# CXP-ADA-2 acquisition: era-generic transaction decoding (`MultiEraTx`), the
+# blake2b hashers the chain identifies scripts and datums with, and the address
+# decoder that reads a script hash off a spent output. All three were already in
+# `Cargo.lock` transitively at 0.33, so this adds dependency EDGES and not
+# versions.
+pallas-traverse = "0.33"
+pallas-crypto = "0.33"
+pallas-addresses = "0.33"
 ureq = { version = "3", features = ["json"] }
 
 [dev-dependencies]
 # Reads the recorded `paths.dat` line-count table back in tests.
 codetracer_trace_reader = { path = "../codetracer-trace-format/codetracer_trace_reader" }
 tempfile = "3"
-# The compiler's own front-end and code generator, for the fixture gate in
-# `tests/test_corpus_is_valid_aiken.rs` and nothing else: no code in `src/`
-# reaches it. The version is the `uplc` dependency's, so the graph keeps one
-# `uplc` and the gate evaluates what it compiled with the machine the recorder
-# links.
-aiken-lang = "1.1.21"
-# `aiken-lang`'s `CodeGenerator::new` and `register_definitions` take
-# `IndexMap`s, so the gate has to name the type. This is the 1.x line
-# `aiken-lang` itself uses.
-indexmap = "1.9"
+# `aiken-lang` and `indexmap` were dev-dependencies here, for the fixture gate
+# in `tests/test_corpus_is_valid_aiken.rs`. They are now ordinary dependencies
+# above (`src/compile.rs` reaches the same front-end), which tests see too, so
+# the entries are gone rather than lost. They could not stay: cargo refuses a
+# dependency whose source differs between build targets ("Dependency
+# 'aiken-lang' has different source paths depending on the build target"), and
+# the registry entry would have been the wrong one of the two anyway. The
+# reason it was pinned to `1.1.21` was that the graph must keep ONE `uplc`, so
+# the gate evaluates what it compiled with the machine the recorder links; the
+# `uplc` the recorder links is now the fork's, so the single-`uplc` property is
+# what moves `aiken-lang` to the same fork at the same version.
