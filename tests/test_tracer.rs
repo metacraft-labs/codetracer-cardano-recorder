@@ -1004,39 +1004,6 @@ fn record_and_dump_full(test_name: &str, program: &str) -> Option<(serde_json::V
     Some((doc, source_path))
 }
 
-/// Like `observed_int_vars`, for a program with one parameter that
-/// is not an Int: `name` must appear exactly once and decode as the
-/// `Variant` `discriminator`, and is left out of the returned pairs.
-/// Every other variable is still held to the Int rule.
-fn observed_int_vars_except_variant(
-    doc: &serde_json::Value,
-    name: &str,
-    discriminator: &str,
-) -> Vec<(String, i64)> {
-    let mut doc = doc.clone();
-    let mut seen = 0;
-    for ev in doc["events"].as_array_mut().expect("events array") {
-        let Some(vars) = ev["vars"].as_array_mut() else {
-            continue;
-        };
-        vars.retain(|v| {
-            if v["varname"].as_str() != Some(name) {
-                return true;
-            }
-            seen += 1;
-            assert_eq!(v["value"]["kind"].as_str(), Some("Variant"), "{v}");
-            assert_eq!(
-                v["value"]["discriminator"].as_str(),
-                Some(discriminator),
-                "{v}"
-            );
-            false
-        });
-    }
-    assert_eq!(seen, 1, "`{name}` must be recorded exactly once");
-    observed_int_vars(&doc)
-}
-
 /// Decode every (varname, i64) pair from step events.  Rejects any
 /// `ValueRecord` variant other than `Int` with a hard error that
 /// asks the test author to extend the test rather than weaken it.
@@ -2007,52 +1974,101 @@ fn test_validator_test_via_ct_print_full() {
 
     // ----- Decoded variable values ------------------------------------
     // spend(None, 2, 0, 0): amount=2, _utxo=0, _self=0 (param-intro in
-    //   spend; `_datum` is `None`, which is not an Int) →
+    //   spend; `_datum` is `None`, which is a Variant) →
     //   redeemer_bonus(2) binds amount=2 in callee → bonus=20 →
-    //   adjusted=21.  `adjusted == 21` holds, so spend returns True,
-    //   modelled as 1.  Back in compute: spend_ok=1.
+    //   adjusted=21.  `adjusted == 21` holds, so spend returns Bool(true).
+    //   Back in compute: spend_ok=Bool(true).
     // mint(3, 0, 0): action=3, _policy_id=0, _self=0 → redeemer_bonus(3)
     //   (amount=3) → base=30 → total=35.  `total == 35` holds, so
-    //   mint_ok=1.
-    // score(spend_ok, 21) → spent=21; score(mint_ok, 35) → minted=35.
+    //   mint_ok=Bool(true).
+    // score(spend_ok, 21) → accepted=Bool(true), spent=21;
+    // score(mint_ok, 35) → accepted=Bool(true), minted=35.
     // combined = 21 + 35 = 56.
+    let mut scalar_vars: Vec<(String, String)> = Vec::new();
+    let mut seen_datum = 0usize;
+    for ev in doc["events"].as_array().expect("events array") {
+        if ev["kind"] != "step" {
+            continue;
+        }
+        let Some(vars) = ev["vars"].as_array() else {
+            continue;
+        };
+        for v in vars {
+            let name = v["varname"].as_str().expect("varname str").to_string();
+            let value = &v["value"];
+            if name == "_datum" {
+                seen_datum += 1;
+                assert_eq!(value["kind"].as_str(), Some("Variant"), "{v}");
+                assert_eq!(value["discriminator"].as_str(), Some("None"), "{v}");
+                continue;
+            }
+            match value["kind"].as_str() {
+                Some("Int") => {
+                    let i = value["i"].as_i64().expect("Int.i");
+                    scalar_vars.push((name, format!("Int({i})")));
+                }
+                Some("Bool") => {
+                    let b = value["b"].as_bool().expect("Bool.b");
+                    scalar_vars.push((name, format!("Bool({b})")));
+                }
+                other => panic!("unexpected value kind {other:?} for `{name}`: {value}"),
+            }
+        }
+    }
+    assert_eq!(seen_datum, 1, "`_datum` must be recorded exactly once");
     assert_eq!(
-        observed_int_vars_except_variant(&doc, "_datum", "None"),
+        scalar_vars,
         vec![
-            ("amount".into(), 2),
-            ("_utxo".into(), 0),
-            ("_self".into(), 0),
-            ("amount".into(), 2),
-            ("bonus".into(), 20),
-            ("adjusted".into(), 21),
-            ("spend_ok".into(), 1),
-            ("action".into(), 3),
-            ("_policy_id".into(), 0),
-            ("_self".into(), 0),
-            ("amount".into(), 3),
-            ("base".into(), 30),
-            ("total".into(), 35),
-            ("mint_ok".into(), 1),
-            ("accepted".into(), 1),
-            ("points".into(), 21),
-            ("spent".into(), 21),
-            ("accepted".into(), 1),
-            ("points".into(), 35),
-            ("minted".into(), 35),
-            ("combined".into(), 56),
+            ("amount".into(), "Int(2)".into()),
+            ("_utxo".into(), "Int(0)".into()),
+            ("_self".into(), "Int(0)".into()),
+            ("amount".into(), "Int(2)".into()),
+            ("bonus".into(), "Int(20)".into()),
+            ("adjusted".into(), "Int(21)".into()),
+            ("spend_ok".into(), "Bool(true)".into()),
+            ("action".into(), "Int(3)".into()),
+            ("_policy_id".into(), "Int(0)".into()),
+            ("_self".into(), "Int(0)".into()),
+            ("amount".into(), "Int(3)".into()),
+            ("base".into(), "Int(30)".into()),
+            ("total".into(), "Int(35)".into()),
+            ("mint_ok".into(), "Bool(true)".into()),
+            ("accepted".into(), "Bool(true)".into()),
+            ("points".into(), "Int(21)".into()),
+            ("spent".into(), "Int(21)".into()),
+            ("accepted".into(), "Bool(true)".into()),
+            ("points".into(), "Int(35)".into()),
+            ("minted".into(), "Int(35)".into()),
+            ("combined".into(), "Int(56)".into()),
         ],
     );
 
-    // ----- Return values: 20, 1, 30, 1, 21, 35, 56 ---------------------
-    let returns: Vec<i64> = program_call_exits(&doc)
+    // ----- Return values: Int(20), Bool(true), Int(30), Bool(true), Int(21), Int(35), Int(56)
+    let returns: Vec<String> = program_call_exits(&doc)
         .iter()
         .map(|e| {
             let rv = &e["return_value"];
-            assert_eq!(rv["kind"].as_str(), Some("Int"));
-            rv["i"].as_i64().expect("return value Int.i")
+            match rv["kind"].as_str() {
+                Some("Int") => format!("Int({})", rv["i"].as_i64().expect("return value Int.i")),
+                Some("Bool") => {
+                    format!("Bool({})", rv["b"].as_bool().expect("return value Bool.b"))
+                }
+                other => panic!("unexpected return value kind {other:?}: {rv}"),
+            }
         })
         .collect();
-    assert_eq!(returns, vec![20, 1, 30, 1, 21, 35, 56]);
+    assert_eq!(
+        returns,
+        vec![
+            "Int(20)",
+            "Bool(true)",
+            "Int(30)",
+            "Bool(true)",
+            "Int(21)",
+            "Int(35)",
+            "Int(56)",
+        ]
+    );
 }
 
 // --- pattern_match_test.ak -------------------------------------------------
@@ -3835,20 +3851,20 @@ fn test_multi_test_entry_test_via_ct_print_full() {
     assert_eq!(field_values[0]["i"].as_i64(), Some(11));
 
     // ----- Per-test return values ------------------------------------
-    // Each test's body is `<expr> == <const>`; the UPLC-CEK comparison
-    // returns `1` on equality.  Per-callee returns: add → 7,
-    // pick → 11, double → 10, incr → 11.
-    let returns: Vec<(String, i64)> = program_call_exits(&doc)
+    // Each test's body is `<expr> == <const>`; comparisons now lift to
+    // native `Bool(true)`.  Per-callee returns: add → Int(7),
+    // pick → Int(11), double → Int(10), incr → Int(11).
+    let returns: Vec<(String, String)> = program_call_exits(&doc)
         .iter()
         .map(|e| {
             let name = e["function"].as_str().expect("function").to_string();
             let rv = &e["return_value"];
-            assert_eq!(
-                rv["kind"].as_str(),
-                Some("Int"),
-                "return for {name} should be Int; got {rv}"
-            );
-            (name, rv["i"].as_i64().expect("rv.i"))
+            let rendered = match rv["kind"].as_str() {
+                Some("Int") => format!("Int({})", rv["i"].as_i64().expect("rv.i")),
+                Some("Bool") => format!("Bool({})", rv["b"].as_bool().expect("rv.b")),
+                other => panic!("unexpected return kind {other:?} for {name}; got {rv}"),
+            };
+            (name, rendered)
         })
         .collect();
     // Re-pinned against trace-format-nim's LIFO same-step call_exit
@@ -3868,13 +3884,13 @@ fn test_multi_test_entry_test_via_ct_print_full() {
     assert_eq!(
         returns,
         vec![
-            ("add".to_string(), 7),
-            ("arithmetic_path".to_string(), 1),
-            ("pick".to_string(), 11),
-            ("pattern_match_path".to_string(), 1),
-            ("double".to_string(), 10),
-            ("incr".to_string(), 11),
-            ("pipeline_path".to_string(), 1),
+            ("add".to_string(), "Int(7)".to_string()),
+            ("arithmetic_path".to_string(), "Bool(true)".to_string()),
+            ("pick".to_string(), "Int(11)".to_string()),
+            ("pattern_match_path".to_string(), "Bool(true)".to_string()),
+            ("double".to_string(), "Int(10)".to_string()),
+            ("incr".to_string(), "Int(11)".to_string()),
+            ("pipeline_path".to_string(), "Bool(true)".to_string()),
         ],
     );
 }
@@ -4241,4 +4257,77 @@ fn test_the_hand_written_flow_program_is_not_what_the_compiler_emits() {
             uplc_path.display()
         );
     }
+}
+
+#[test]
+fn test_post_call_let_step_and_native_bool_values() {
+    let source = "\
+fn double(n: Int) -> Int {
+  n * 2
+}
+
+test bool_and_let_timing() {
+  let doubled = double(21)
+  let eq_ok = doubled == 42
+  let lt_nope = doubled < 10
+  let lit_true = True
+  let lit_false = False
+  eq_ok
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("bool_and_let.ak");
+    std::fs::write(&src_path, source).expect("write source");
+    let out_dir = dir.path().join("trace");
+    codetracer_cardano_recorder::tracer::AikenTracer::trace_program(&src_path, source, &out_dir)
+        .expect("trace program");
+
+    let ct = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "ct"))
+        .expect(".ct container");
+    let events = codetracer_trace_reader::ctfs_reader::read_trace_from_ctfs(&ct).expect("decode");
+
+    // Verify `let doubled = double(21)` on line 6 emits a single step carrying
+    // `doubled = 42` after `double` returns (no blank pre-call step on line 6).
+    let line_6_steps: usize = events
+        .iter()
+        .filter(
+            |ev| matches!(ev, codetracer_trace_types::TraceLowLevelEvent::Step(s) if s.line.0 == 6),
+        )
+        .count();
+    assert_eq!(
+        line_6_steps, 1,
+        "line 6 should emit exactly one post-call step"
+    );
+
+    // Verify native Bool values (true, false, true, false) were recorded.
+    let mut var_names: Vec<String> = Vec::new();
+    let mut bool_bindings: Vec<(String, bool)> = Vec::new();
+    for ev in &events {
+        match ev {
+            codetracer_trace_types::TraceLowLevelEvent::VariableName(name) => {
+                var_names.push(name.clone());
+            }
+            codetracer_trace_types::TraceLowLevelEvent::Value(val_rec) => {
+                if let (codetracer_trace_types::ValueRecord::Bool { b, .. }, Some(name)) =
+                    (&val_rec.value, var_names.get(val_rec.variable_id.0))
+                {
+                    bool_bindings.push((name.clone(), *b));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        bool_bindings,
+        vec![
+            ("eq_ok".to_string(), true),
+            ("lt_nope".to_string(), false),
+            ("lit_true".to_string(), true),
+            ("lit_false".to_string(), false),
+        ]
+    );
 }

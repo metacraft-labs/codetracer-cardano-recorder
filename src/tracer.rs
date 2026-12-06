@@ -649,7 +649,7 @@ impl AikenTracer {
 
         for (type_name, kind) in &[
             ("Int", TypeKind::Int),
-            ("Bool", TypeKind::Int),
+            ("Bool", TypeKind::Bool),
             ("String", TypeKind::String),
             ("ByteArray", TypeKind::String),
             // Pre-register the generic structured-value type names
@@ -988,6 +988,13 @@ impl AikenTracer {
                 discriminator,
                 fields,
             } => {
+                if fields.is_empty() && (discriminator == "True" || discriminator == "False") {
+                    let type_id = self.type_ids.get("Bool").copied().unwrap_or(TypeId(0));
+                    return ValueRecord::Bool {
+                        b: discriminator == "True",
+                        type_id,
+                    };
+                }
                 // Encode the variant payload as a `Struct` of its
                 // field values so the on-wire shape carries the
                 // constructor's positional / named data inside the
@@ -1127,7 +1134,7 @@ impl AikenTracer {
         }
         for ((param_name, _param_type), arg_val) in func.params.iter().zip(args.iter()) {
             env.insert(param_name.clone(), arg_val.clone());
-            if !is_entry_point {
+            if !is_entry_point && param_name != "_" {
                 let value = self.value_to_record(arg_val);
                 TraceWriter::register_variable_with_full_value(
                     &mut *self.writer,
@@ -1165,12 +1172,6 @@ impl AikenTracer {
 
             match stmt {
                 Statement::LetBinding { name, expr, line } => {
-                    TraceWriter::register_step(
-                        &mut *self.writer,
-                        effective_path,
-                        Line(*line as i64),
-                    );
-
                     // `let (a, b) = <expr>` — Aiken tuple-destructuring
                     // pattern.  We resolve <expr> to a `Value::Tuple`
                     // and bind each component to the corresponding
@@ -1179,6 +1180,11 @@ impl AikenTracer {
                     // shows `a = 10` / `b = 20` at the destructuring
                     // step rather than an opaque `(a, b) = ...`).
                     if let Some(pattern_names) = parse_tuple_pattern(name) {
+                        TraceWriter::register_step(
+                            &mut *self.writer,
+                            effective_path,
+                            Line(*line as i64),
+                        );
                         if let Some(Value::Tuple(parts)) =
                             self.eval_expr_to_value(expr, &env, effective_path, func_map)?
                         {
@@ -1195,22 +1201,30 @@ impl AikenTracer {
                         continue;
                     }
 
-                    // Try the structured-value path first — this
-                    // captures list/tuple/record literals, field
-                    // accesses, and call results that themselves
-                    // return structured values.  Falls back to the
-                    // historical i64-only UPLC path inside
-                    // `eval_expr_to_value` when the expression is
-                    // pure arithmetic.
+                    // Evaluate RHS before registering the caller step when a
+                    // callee will run so the line emits ONE step carrying the
+                    // bound variable (avoiding a blank pre-call step that hides
+                    // the post-call Flow badge).
                     if let Some(val) =
                         self.eval_expr_to_value(expr, &env, effective_path, func_map)?
                     {
+                        TraceWriter::register_step(
+                            &mut *self.writer,
+                            effective_path,
+                            Line(*line as i64),
+                        );
                         let value = self.value_to_record(&val);
                         env.insert(name.clone(), val);
                         TraceWriter::register_variable_with_full_value(
                             &mut *self.writer,
                             name,
                             value,
+                        );
+                    } else {
+                        TraceWriter::register_step(
+                            &mut *self.writer,
+                            effective_path,
+                            Line(*line as i64),
                         );
                     }
                 }
@@ -1806,9 +1820,20 @@ impl AikenTracer {
             }
         }
 
-        // 7. Fallback — int-only UPLC-CEK arithmetic.  Lift the
-        // resulting `i64` (if any) back into a `Value::Int`.
+        // 7. Fallback — UPLC-CEK arithmetic and comparisons.  Lift boolean
+        // comparison results into native Bool values so Flow/Variables render
+        // `true`/`false` instead of `1`/`0`.
+        let is_cmp = ["==", "!=", "<=", ">=", "<", ">"]
+            .iter()
+            .any(|op| find_top_level_op(expr, op).is_some());
         let result = self.eval_expr_via_uplc(expr, env, source_path, func_map)?;
+        if is_cmp {
+            return Ok(result.map(|v| Value::Variant {
+                type_name: "Bool".to_string(),
+                discriminator: if v != 0 { "True" } else { "False" }.to_string(),
+                fields: vec![],
+            }));
+        }
         Ok(result.map(Value::Int))
     }
 
