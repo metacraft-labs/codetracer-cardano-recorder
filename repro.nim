@@ -13,12 +13,13 @@
 ## action-cache, per-test invalidation, and the CI sharding the engine
 ## grows into per ``reprobuild-specs/CI-Sharding.md``. The one
 ## ``ct-print`` prerequisite ``just test`` builds is a typed ``nim c`` edge
-## too, constructed by the sibling that owns it. The TWO
+## too, constructed by the sibling that owns it. The THREE
 ## ``sh.shell`` edges below wrap the repo's shell verification scripts
-## — the CLI-convention check and the Cargo.lock-matches-trace-format
-## check. Neither is a cargo target; both are POSIX-shell assertion
-## harnesses that ``just test`` runs (see ``Justfile`` ``test:``), so
-## each is modelled as its own execute edge rather than dropped.
+## — the CLI-convention check, its target-directory regression test and
+## the Cargo.lock-matches-trace-format check. None is a cargo target;
+## all are POSIX-shell assertion harnesses that ``just test`` runs (see
+## ``Justfile`` ``test:``), so each is modelled as its own execute edge
+## rather than dropped.
 ##
 ## On Windows the recipe drives real reprobuild tool provisioning via
 ## the tarball entries the ``uses:`` packages declare (cargo, rustc,
@@ -56,9 +57,9 @@
 ## from the sibling's own ``buildCtPrint`` constructor (imported below).
 ##
 ## **Per-test platform gating.** ``just test`` is ``cargo test
-## --locked``, after the ``ct-print`` build, bracketed by the two shell
+## --locked``, after the ``ct-print`` build, bracketed by the shell
 ## verification scripts (Cargo.lock against trace-format first, the CLI
-## convention last)
+## convention and its target-directory regression test last)
 ## — no test FILE in this repo carries a per-host gate. ``tests/test_tracer.rs``
 ## and ``tests/test_ctfs_audit.rs`` contain no ``#[cfg(target_os =
 ## …)]`` / ``#[ignore]`` selection (they record the ``.ak`` / ``.uplc``
@@ -66,7 +67,7 @@
 ## Aiken → UPLC → CTFS pipeline and assert on the produced CTFS bundle
 ## on every host), so the single whole-workspace ``cargo.test`` execute
 ## edge below matches the repo's own ``just test`` one-for-one — there
-## is no per-OS partition to model. The two shell verify edges are
+## is no per-OS partition to model. The shell verify edges are
 ## POSIX-portable (``bash``) and are likewise unconditional.
 ##
 ## **Tool provisioning.** ``defaultToolProvisioning "path"`` matches the
@@ -176,8 +177,9 @@ package codetracer_cardano_recorder:
       "pkg-config"
       "openssl"
 
-    # POSIX shell — drives the two shell verification edges below, the
-    # same ``bash tests/verify-cli-convention-no-silent-skip.sh`` and
+    # POSIX shell — drives the shell verification edges below, the
+    # same ``bash tests/verify-cli-convention-no-silent-skip.sh``,
+    # ``bash tests/verify-cli-convention-honours-target-dir.sh`` and
     # ``bash tests/verify-cargo-lock-matches-trace-format.sh`` steps
     # ``just test`` runs.
     "sh"
@@ -205,6 +207,10 @@ package codetracer_cardano_recorder:
     "diff"
     "head"
     "cat"
+    # ``verify-cli-convention-honours-target-dir.sh`` also marks its
+    # planted stale binary executable and finds the stub's build by name.
+    "chmod"
+    "find"
     # `choco pack` / `choco push` in .github/workflows/publish-chocolatey.yml.
     # Windows-guarded because Chocolatey is a Windows package manager with no
     # POSIX build, so an unguarded entry would fail to resolve on Linux/macOS.
@@ -358,6 +364,26 @@ package codetracer_cardano_recorder:
       ],
       cacheable = false)
 
+    # ---- CLI-verifier target-directory regression edge -----------------
+    #
+    # ``just test`` runs ``bash
+    # tests/verify-cli-convention-honours-target-dir.sh`` right after the
+    # CLI-convention script. It copies that script, unchanged, into
+    # scratch checkouts of a stub crate (no ``target/`` by construction)
+    # and requires it to follow ``CARGO_TARGET_DIR`` and
+    # ``build.target-dir``, to ignore a stale ``target/debug`` binary,
+    # and to fail when the crate does not build. It builds only the stub,
+    # never the recorder, so it has no ``after``. Non-cacheable, like
+    # the script it checks (matching ``just test``).
+    let cliTargetDirVerify = shell(
+      command = "bash tests/verify-cli-convention-honours-target-dir.sh",
+      actionId = "codetracer-cardano-recorder.verify-cli-target-dir",
+      extraInputs = @[
+        "tests/verify-cli-convention-honours-target-dir.sh",
+        "tests/verify-cli-convention-no-silent-skip.sh"
+      ],
+      cacheable = false)
+
     # ---- Cargo.lock vs trace-format verification edge ------------------
     #
     # ``just test`` runs ``bash
@@ -411,8 +437,19 @@ package codetracer_cardano_recorder:
       elif defined(macosx):
         appendRegisteredActionToolIdentityRefs(action.id, ["clang", "pkg-config"])
     appendRegisteredActionToolIdentityRefs(cliVerify.id, ["sh", "bash", "dirname", "grep"])
+    # The target-dir regression test builds only a dependency-free stub
+    # crate: ``cargo`` and ``rustc``, the C compiler as rustc's linker,
+    # and its script's own tools.
+    appendRegisteredActionToolIdentityRefs(cliTargetDirVerify.id,
+      ["cargo", "rustc", "sh", "bash", "dirname", "grep", "mktemp", "mkdir",
+        "cp", "chmod", "find", "rm"])
+    when defined(linux):
+      appendRegisteredActionToolIdentityRefs(cliTargetDirVerify.id, ["gcc"])
+    elif defined(macosx):
+      appendRegisteredActionToolIdentityRefs(cliTargetDirVerify.id, ["clang"])
     appendRegisteredActionToolIdentityRefs(cargoLockVerify.id,
       ["sh", "bash", "dirname", "grep", "git", "cargo", "tar", "mktemp",
         "mkdir", "cp", "ln", "basename", "rm", "cmp", "diff", "head", "cat"])
 
-    discard collect("test", @[testsRun.action, cliVerify, cargoLockVerify])
+    discard collect("test",
+      @[testsRun.action, cliVerify, cliTargetDirVerify, cargoLockVerify])
