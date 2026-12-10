@@ -26,9 +26,11 @@
 //!
 //! Reading a container back has three outcomes, and each has its own remedy:
 //!
-//! * `ct-print` is absent: the test skips and says so on stderr
-//!   (`ct_print_or_skip`). `just test` builds the binary first, so this state
-//!   is only reachable through a bare `cargo test`.
+//! * `ct-print` is absent: the test FAILS, naming the path it looked at and the
+//!   recipe that builds it (`required_ct_print`). `just test`, `just test-rust`
+//!   and `repro test` build the binary first, so only a bare `cargo test` gets
+//!   here, and it must not pass: a test that cannot read its recording back has
+//!   checked nothing about the trace's content.
 //! * `ct-print` is present and refuses the container: the test FAILS with a
 //!   report that quotes the reader and names the remedy (`read_container`).
 //! * `ct-print` is present and reads the container: the test asserts on the
@@ -38,10 +40,9 @@
 //! recorded container, and classify real modification times on real files. A
 //! fake reader would only repeat what this file expects a refusal to look like,
 //! when the point is to quote what the reader actually says. The one test that
-//! re-runs this binary as a child does so because libtest's output capture is
-//! the thing under test.
+//! re-runs this binary as a child does so because the test harness's own
+//! verdict, failed rather than passed, is the thing under test.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::rc::Rc;
@@ -460,9 +461,7 @@ fn refused_container(ct_print: &Path) -> (tempfile::TempDir, PathBuf, String) {
 
 #[test]
 fn test_refusal_by_a_stale_binary_says_rebuild() {
-    let Some(ct_print) = ct_print_or_skip("test_refusal_by_a_stale_binary_says_rebuild") else {
-        return;
-    };
+    let ct_print = required_ct_print("test_refusal_by_a_stale_binary_says_rebuild");
     let (_tmp, container, stderr) = refused_container(&ct_print);
     let sources = sources_dir_modified_at(modified_time(&ct_print) + ONE_DAY);
 
@@ -491,11 +490,8 @@ fn test_refusal_by_a_stale_binary_says_rebuild() {
 
 #[test]
 fn test_refusal_by_a_current_binary_says_rebuilding_will_not_help() {
-    let Some(ct_print) =
-        ct_print_or_skip("test_refusal_by_a_current_binary_says_rebuilding_will_not_help")
-    else {
-        return;
-    };
+    let ct_print =
+        required_ct_print("test_refusal_by_a_current_binary_says_rebuilding_will_not_help");
     let (_tmp, container, stderr) = refused_container(&ct_print);
     let sources = sources_dir_modified_at(modified_time(&ct_print) - ONE_DAY);
 
@@ -546,9 +542,7 @@ fn test_reader_that_cannot_start_does_not_blame_the_format() {
 /// sources that reads the container is a successful read.
 #[test]
 fn test_staleness_never_fails_a_successful_read() {
-    let Some(ct_print) = ct_print_or_skip("test_staleness_never_fails_a_successful_read") else {
-        return;
-    };
+    let ct_print = required_ct_print("test_staleness_never_fails_a_successful_read");
     let (_tmp, container) = record_flow_test_container();
     let sources = sources_dir_modified_at(modified_time(&ct_print) + ONE_DAY);
     assert!(
@@ -622,16 +616,17 @@ fn test_ct_print_freshness_compares_real_modification_times() {
     }
 }
 
-/// The absent state must be SAID under cargo's default output capture, because a
-/// skipped test counts as passed and a passing test's captured output is thrown
-/// away. Capture is a property of the test harness, so this re-runs this very
-/// test binary as a child, capture on, with an absent path.
+/// An absent `ct-print` must FAIL the test that needs it, and the failure must
+/// name the path it looked at and the recipe that builds it. A skip counts as a
+/// pass, so a passing count would then claim content checks that never ran.
+/// Pass and fail are the test harness's verdict, so this re-runs this very test
+/// binary as a child, with an absent path, and reads the harness's own result.
 #[test]
-fn test_absent_ct_print_is_said_under_default_capture() {
-    const NAME: &str = "test_absent_ct_print_is_said_under_default_capture";
+fn test_absent_ct_print_fails_the_test_and_names_the_path() {
+    const NAME: &str = "test_absent_ct_print_fails_the_test_and_names_the_path";
     const CHILD_ABSENT_PATH: &str = "CT_PRINT_ABSENT_PATH_FOR_CHILD_TEST";
     if let Some(path) = std::env::var_os(CHILD_ABSENT_PATH) {
-        assert!(ct_print_at_or_skip("probe", PathBuf::from(path)).is_none());
+        required_ct_print_at("probe", PathBuf::from(path));
         return;
     }
 
@@ -645,16 +640,27 @@ fn test_absent_ct_print_is_said_under_default_capture() {
     let stdout = String::from_utf8_lossy(&child.stdout);
     let stderr = String::from_utf8_lossy(&child.stderr);
 
-    assert!(child.status.success(), "child failed: {stdout}\n{stderr}");
-    // The control: the filter matched, so the child really ran the skip.
-    assert!(stdout.contains("1 passed"), "child ran nothing: {stdout}");
     assert!(
-        stderr.contains(&format!(
-            "SKIP: probe requires ct-print at {}",
+        !child.status.success(),
+        "an absent ct-print passed the test instead of failing it; \
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+    // The control: the filter matched, so the failure is the verdict on the
+    // check itself, not a harness that ran nothing or could not start.
+    assert!(
+        stdout.contains("1 failed"),
+        "the child did not fail exactly one test; stdout: {stdout}\nstderr: {stderr}"
+    );
+    let said = format!("{stdout}\n{stderr}");
+    assert!(
+        said.contains(&format!(
+            "missing prerequisite: probe requires ct-print at {}",
             absent.display()
         )),
-        "the skip was not said; stdout: {stdout}\nstderr: {stderr}"
+        "the failure does not name the absent ct-print; {said}"
     );
+    assert!(said.contains("`just build-ct-print`"), "no remedy: {said}");
+    assert!(!said.contains("SKIP:"), "reported as a skip: {said}");
 }
 
 // ===========================================================================
@@ -685,9 +691,7 @@ fn test_absent_ct_print_is_said_under_default_capture() {
 /// `{"kind":"Int","i":42,"type_id":N}`.
 #[test]
 fn test_recorded_trace_via_ct_print_json() {
-    let Some(ct_print) = ct_print_or_skip("test_recorded_trace_via_ct_print_json") else {
-        return;
-    };
+    let ct_print = required_ct_print("test_recorded_trace_via_ct_print_json");
 
     let tmp_dir = tempfile::tempdir().expect("tempdir");
     let out_dir = tmp_dir.path().join("traces");
@@ -942,40 +946,35 @@ fn test_recorded_trace_via_ct_print_json() {
 // * it contributes **no** step — `start` emits the entry step at
 //   `(path, line)` regardless — so step counts are unaffected.
 
-/// Skip-helper: returns `Some(path)` to ct-print or says `SKIP:` and returns
-/// `None`.
-fn ct_print_or_skip(test_name: &str) -> Option<PathBuf> {
-    ct_print_at_or_skip(test_name, ct_print_path())
+/// The `ct-print` a content test reads its recording back with.
+///
+/// A missing binary FAILS the test instead of skipping it. A skip counts as a
+/// pass, and the test's content assertions never ran, so a passing count would
+/// claim a check of the trace that nobody made.
+fn required_ct_print(test_name: &str) -> PathBuf {
+    required_ct_print_at(test_name, ct_print_path())
 }
 
-/// `ct_print_or_skip` for an explicit path.
-///
-/// The line goes straight to the stderr handle. `eprintln!` would hand it to
-/// libtest's output capture, which only replays the output of a FAILED test, so
-/// a skipped test (a pass, as far as libtest can tell) would say nothing.
-fn ct_print_at_or_skip(test_name: &str, path: PathBuf) -> Option<PathBuf> {
-    if path.exists() {
-        return Some(path);
-    }
-    let line = format!(
-        "SKIP: {test_name} requires ct-print at {} -- build it with \
-         `just build-ct-print`; it is only available where \
-         codetracer-trace-format-nim is checked out as a sibling.\n",
+/// `required_ct_print` for an explicit path.
+fn required_ct_print_at(test_name: &str, path: PathBuf) -> PathBuf {
+    assert!(
+        path.exists(),
+        "missing prerequisite: {test_name} requires ct-print at {}, which does not \
+         exist. Build it with `just build-ct-print` (`just test`, `just test-rust` and \
+         `repro test` build it before the tests); it needs codetracer-trace-format-nim \
+         checked out beside this repository. Without it the recorded trace's content \
+         cannot be checked, so the test fails instead of passing unchecked.",
         path.display()
     );
-    std::io::stderr()
-        .write_all(line.as_bytes())
-        .expect("cannot write a SKIP line to stderr");
-    None
+    path
 }
 
 /// Record a program and return the `ct-print --full --strip-paths`
 /// JSON document plus the absolute path to the source file (so the
-/// caller can match `metadata.program`).  Returns `None` when
-/// `ct-print` is unavailable (the caller has already emitted a
-/// `SKIP:` line via `ct_print_or_skip`).
-fn record_and_dump_full(test_name: &str, program: &str) -> Option<(serde_json::Value, PathBuf)> {
-    let ct_print = ct_print_or_skip(test_name)?;
+/// caller can match `metadata.program`).  A missing `ct-print` fails
+/// the calling test (`required_ct_print`).
+fn record_and_dump_full(test_name: &str, program: &str) -> (serde_json::Value, PathBuf) {
+    let ct_print = required_ct_print(test_name);
 
     let tmp_dir = tempfile::tempdir().expect("tempdir");
     let out_dir = tmp_dir.path().join("traces");
@@ -1001,7 +1000,7 @@ fn record_and_dump_full(test_name: &str, program: &str) -> Option<(serde_json::V
     // Preserve the temp dir until after the JSON is parsed, then drop.
     drop(tmp_dir);
 
-    Some((doc, source_path))
+    (doc, source_path)
 }
 
 /// Decode every (varname, i64) pair from step events.  Rejects any
@@ -1139,12 +1138,10 @@ fn assert_metadata_program_ends_with(doc: &serde_json::Value, source_path: &Path
 /// upstream parser gains real support.
 #[test]
 fn test_control_flow_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_control_flow_test_via_ct_print_full",
         "control_flow_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -1251,12 +1248,10 @@ fn test_control_flow_test_via_ct_print_full() {
 
 #[test]
 fn test_control_flow_test_full_chain_decodes() {
-    let Some((doc, _)) = record_and_dump_full(
+    let (doc, _) = record_and_dump_full(
         "test_control_flow_test_full_chain_decodes",
         "control_flow_test.ak",
-    ) else {
-        return;
-    };
+    );
     // Each non-test function with parameters now emits a
     // param-intro step that binds the formal-parameter names so
     // their values appear in the variable stream (rather than
@@ -1284,12 +1279,10 @@ fn test_control_flow_test_full_chain_decodes() {
 /// `compute → outer → middle → inner` is captured end-to-end.
 #[test]
 fn test_nested_calls_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_nested_calls_test_via_ct_print_full",
         "nested_calls_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -1403,12 +1396,10 @@ fn test_nested_calls_test_via_ct_print_full() {
 /// program (`compute() == 60`).
 #[test]
 fn test_collections_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_collections_test_via_ct_print_full",
         "collections_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -1591,12 +1582,10 @@ fn find_var_value(doc: &serde_json::Value, name: &str, expected_kind: &str) -> s
 
 #[test]
 fn test_collections_test_value_kinds_present() {
-    let Some((doc, _)) = record_and_dump_full(
+    let (doc, _) = record_and_dump_full(
         "test_collections_test_value_kinds_present",
         "collections_test.ak",
-    ) else {
-        return;
-    };
+    );
     let mut kinds = std::collections::BTreeSet::new();
     for ev in doc["events"].as_array().unwrap() {
         if ev["kind"] != "step" {
@@ -1635,12 +1624,10 @@ fn test_collections_test_value_kinds_present() {
 /// independent of which tests actually executed.
 #[test]
 fn test_error_paths_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_error_paths_test_via_ct_print_full",
         "error_paths_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -1760,12 +1747,10 @@ fn test_error_paths_test_via_ct_print_full() {
 
 #[test]
 fn test_error_paths_test_emits_fail_event() {
-    let Some((doc, _)) = record_and_dump_full(
+    let (doc, _) = record_and_dump_full(
         "test_error_paths_test_emits_fail_event",
         "error_paths_test.ak",
-    ) else {
-        return;
-    };
+    );
     let counts = &doc["counts"];
     // Strict pin: the recorder emits exactly one `EventLogKind::Error`
     // io_event for the single `fail @"..."` statement in
@@ -1796,11 +1781,8 @@ fn test_error_paths_test_emits_fail_event() {
 /// See `metacraft-specs/policies/recorder-test-requirements.md` §2.
 #[test]
 fn test_tracing_test_via_ct_print_full() {
-    let Some((doc, source_path)) =
-        record_and_dump_full("test_tracing_test_via_ct_print_full", "tracing_test.ak")
-    else {
-        return;
-    };
+    let (doc, source_path) =
+        record_and_dump_full("test_tracing_test_via_ct_print_full", "tracing_test.ak");
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -1874,11 +1856,7 @@ fn test_tracing_test_via_ct_print_full() {
 
 #[test]
 fn test_tracing_test_emits_record_events() {
-    let Some((doc, _)) =
-        record_and_dump_full("test_tracing_test_emits_record_events", "tracing_test.ak")
-    else {
-        return;
-    };
+    let (doc, _) = record_and_dump_full("test_tracing_test_emits_record_events", "tracing_test.ak");
     let counts = &doc["counts"];
     assert_eq!(
         counts["io_events"].as_u64(),
@@ -1902,11 +1880,8 @@ fn test_tracing_test_emits_record_events() {
 /// score twice) and the per-step values.
 #[test]
 fn test_validator_test_via_ct_print_full() {
-    let Some((doc, source_path)) =
-        record_and_dump_full("test_validator_test_via_ct_print_full", "validator_test.ak")
-    else {
-        return;
-    };
+    let (doc, source_path) =
+        record_and_dump_full("test_validator_test_via_ct_print_full", "validator_test.ak");
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2086,12 +2061,10 @@ fn test_validator_test_via_ct_print_full() {
 ///   also pinned by `test_pattern_match_test_nested_decodes`.
 #[test]
 fn test_pattern_match_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_pattern_match_test_via_ct_print_full",
         "pattern_match_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2214,12 +2187,10 @@ fn test_pattern_match_test_via_ct_print_full() {
 /// shape-pinning `test_pattern_match_test_via_ct_print_full` above.
 #[test]
 fn test_pattern_match_test_nested_decodes() {
-    let Some((doc, _)) = record_and_dump_full(
+    let (doc, _) = record_and_dump_full(
         "test_pattern_match_test_nested_decodes",
         "pattern_match_test.ak",
-    ) else {
-        return;
-    };
+    );
     // Walk the per-step `vars` arrays directly (the program emits a
     // mix of `Variant` and `Int` values, so we can't reuse the
     // `observed_var_sequence` Int-only helper).  We only need the
@@ -2270,12 +2241,10 @@ fn test_pattern_match_test_nested_decodes() {
 /// through to the unknown-identifier path).
 #[test]
 fn test_variant_constructors_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_variant_constructors_test_via_ct_print_full",
         "variant_constructors_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2428,12 +2397,10 @@ fn test_variant_constructors_test_via_ct_print_full() {
 /// callee's a/b params on the helper side).
 #[test]
 fn test_pipe_operator_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_pipe_operator_test_via_ct_print_full",
         "pipe_operator_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2549,11 +2516,8 @@ fn test_pipe_operator_test_via_ct_print_full() {
 /// 6 → 0, acc doubling 1 → 64).
 #[test]
 fn test_recursion_test_via_ct_print_full() {
-    let Some((doc, source_path)) =
-        record_and_dump_full("test_recursion_test_via_ct_print_full", "recursion_test.ak")
-    else {
-        return;
-    };
+    let (doc, source_path) =
+        record_and_dump_full("test_recursion_test_via_ct_print_full", "recursion_test.ak");
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2706,12 +2670,10 @@ fn test_recursion_test_via_ct_print_full() {
 /// calls = 7) and the per-call return values.
 #[test]
 fn test_higher_order_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_higher_order_test_via_ct_print_full",
         "higher_order_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2821,11 +2783,8 @@ fn test_higher_order_test_via_ct_print_full() {
 /// values.
 #[test]
 fn test_builtins_test_via_ct_print_full() {
-    let Some((doc, source_path)) =
-        record_and_dump_full("test_builtins_test_via_ct_print_full", "builtins_test.ak")
-    else {
-        return;
-    };
+    let (doc, source_path) =
+        record_and_dump_full("test_builtins_test_via_ct_print_full", "builtins_test.ak");
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -2915,12 +2874,10 @@ fn test_builtins_test_via_ct_print_full() {
 ///     `failing_extract()`), so 3 io_events surface.
 #[test]
 fn test_expect_refinement_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_expect_refinement_test_via_ct_print_full",
         "expect_refinement_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -3057,12 +3014,10 @@ fn test_expect_refinement_test_via_ct_print_full() {
 /// via the Struct's `field_values` slot.
 #[test]
 fn test_opaque_generic_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_opaque_generic_test_via_ct_print_full",
         "opaque_generic_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -3194,12 +3149,10 @@ fn test_opaque_generic_test_via_ct_print_full() {
 /// non-Int let-binding RHSs from the substitution map.
 #[test]
 fn test_bytearray_string_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_bytearray_string_test_via_ct_print_full",
         "bytearray_string_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -3348,12 +3301,10 @@ fn test_bytearray_string_test_via_ct_print_full() {
 ///   5. `compute()` returns Int 21 (= 7 + 14).
 #[test]
 fn test_module_imports_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_module_imports_test_via_ct_print_full",
         "module_imports_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -3557,12 +3508,10 @@ fn test_module_imports_test_via_ct_print_full() {
 /// Test body: `compute() == 1000000`.
 #[test]
 fn test_const_bindings_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_const_bindings_test_via_ct_print_full",
         "const_bindings_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
@@ -3683,12 +3632,10 @@ fn test_const_bindings_test_via_ct_print_full() {
 ///     followed by `stage2 == 11` → 1.
 #[test]
 fn test_multi_test_entry_test_via_ct_print_full() {
-    let Some((doc, source_path)) = record_and_dump_full(
+    let (doc, source_path) = record_and_dump_full(
         "test_multi_test_entry_test_via_ct_print_full",
         "multi_test_entry_test.ak",
-    ) else {
-        return;
-    };
+    );
 
     assert_metadata_program_ends_with(&doc, &source_path);
 
