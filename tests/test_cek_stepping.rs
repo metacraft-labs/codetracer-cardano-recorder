@@ -55,7 +55,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use codetracer_cardano_recorder::cek::{step_program, BudgetComparison, StateKind};
+use codetracer_cardano_recorder::cek::{
+    step_program, step_program_with_fault, AccountingFault, BudgetComparison, StateKind,
+};
 use pallas_primitives::conway::Language;
 use uplc::ast::{Name, NamedDeBruijn, Program};
 use uplc::machine::cost_model::{CostModel, ExBudget};
@@ -365,4 +367,102 @@ fn repo_uplc_fixture_steps_to_true() {
          actually stepped",
         run.step_count()
     );
+}
+
+/// The lambda-application fixture the facet test steps, shared by the tests
+/// below that compare two runs of the same program.
+fn lambda_application_fixture() -> Program<NamedDeBruijn> {
+    let code = r#"
+      (program 1.0.0
+        [ (lam x [ [ (builtin addInteger) x ] (con integer 5) ]) (con integer 37) ]
+      )
+    "#;
+    let named: Program<Name> = parser::program(code).expect("fixture failed to parse");
+    named.try_into().expect("fixture failed to convert")
+}
+
+/// The continuation depth counts the frames above `NoFrame`, so it is a real
+/// count and not a flag: the machine starts with no frame at all, and a
+/// nested application stacks more than one.
+#[test]
+fn continuation_depth_counts_frames_from_zero() {
+    let run = step_program(
+        lambda_application_fixture(),
+        &Language::PlutusV3,
+        CostModel::default(),
+        ExBudget::default(),
+    )
+    .expect("stepping the fixture failed");
+
+    let first = run.steps.first().expect("a run has at least one state");
+    assert_eq!(first.index, 0);
+    assert_eq!(
+        first.kind,
+        StateKind::Compute,
+        "the machine starts by computing"
+    );
+    assert_eq!(
+        first.context_depth, 0,
+        "the initial state's continuation is `NoFrame`, which is zero frames deep"
+    );
+    assert_eq!(first.env_len, 0, "nothing is bound before the first step");
+
+    let done = run.steps.last().expect("a run ends with Done");
+    assert_eq!(done.kind, StateKind::Done);
+    assert_eq!(done.context_depth, 0, "Done carries no continuation");
+
+    let deepest = run.steps.iter().map(|s| s.context_depth).max().unwrap();
+    assert!(
+        deepest >= 2,
+        "`[[addInteger x] 5]` nests one application inside another, so some state must sit \
+         at least two frames deep; the deepest observed was {deepest}"
+    );
+}
+
+/// `is_clean` is what tells a production reading from the control's: only the
+/// absence of any injection on both axes is clean.
+#[test]
+fn only_a_fault_of_zero_on_both_axes_is_clean() {
+    assert!(AccountingFault::none().is_clean());
+    assert!(AccountingFault::default().is_clean());
+    assert!(!AccountingFault::off_by_one_cpu().is_clean());
+    assert!(!AccountingFault { cpu: 0, mem: 1 }.is_clean());
+    assert!(!AccountingFault { cpu: 1, mem: 1 }.is_clean());
+}
+
+/// The fault is claimed as SPENT on the memory axis too: every reading's
+/// remaining memory drops by the injected amount, so the run's consumption
+/// rises by exactly that amount and the CPU axis is untouched.
+#[test]
+fn a_memory_fault_is_claimed_as_spent_on_every_reading() {
+    let clean = step_program_with_fault(
+        lambda_application_fixture(),
+        &Language::PlutusV3,
+        CostModel::default(),
+        ExBudget::default(),
+        AccountingFault::none(),
+    )
+    .expect("the clean run failed");
+    let faulted = step_program_with_fault(
+        lambda_application_fixture(),
+        &Language::PlutusV3,
+        CostModel::default(),
+        ExBudget::default(),
+        AccountingFault { cpu: 0, mem: 3 },
+    )
+    .expect("the faulted run failed");
+
+    assert_eq!(
+        faulted.consumed(),
+        ExBudget {
+            mem: clean.consumed().mem + 3,
+            cpu: clean.consumed().cpu,
+        },
+        "a memory fault of 3 must read as 3 more units of memory spent, and no CPU"
+    );
+    assert_eq!(faulted.step_count(), clean.step_count());
+    for (c, f) in clean.steps.iter().zip(&faulted.steps) {
+        assert_eq!(f.budget.mem, c.budget.mem - 3, "step {}", c.index);
+        assert_eq!(f.budget.cpu, c.budget.cpu, "step {}", c.index);
+    }
 }
