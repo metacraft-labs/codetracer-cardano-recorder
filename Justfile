@@ -41,10 +41,11 @@ build-ct-print:
 verify-cli-convention:
   bash tests/verify-cli-convention-no-silent-skip.sh
 
-# The CLI-convention verifier must run the binary Cargo built wherever
-# CARGO_TARGET_DIR points, not a hard-coded target/debug one. Reuses an
-# exported CARGO_TARGET_DIR outside the checkout; otherwise builds into a
-# scratch directory. `test` runs the same script.
+# The CLI-convention verifier must run the binary Cargo built wherever the
+# target directory is (CARGO_TARGET_DIR or build.target-dir), not a
+# hard-coded target/debug one. Runs the verifier against a stub crate in
+# scratch checkouts, so it needs no recorder build (seconds). `test` runs
+# the same script.
 # ci-test-audit: covered-by test
 verify-cli-target-dir:
   bash tests/verify-cli-convention-honours-target-dir.sh
