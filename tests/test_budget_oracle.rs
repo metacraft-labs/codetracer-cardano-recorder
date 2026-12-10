@@ -890,3 +890,323 @@ fn test_the_live_chain_agrees_with_the_committed_budget_readings() {
         live.call_count()
     );
 }
+
+// ---------------------------------------------------------------------------
+// The relation's arithmetic and wording
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_an_over_reports_the_excess_on_each_axis_by_subtraction() {
+    use pallas_primitives::conway::ExUnits;
+    // Far enough over that the excess is not also the ratio: 2500 - 1000 is
+    // 1500, where a ratio would read 2.
+    let declared = ExUnits {
+        mem: 100,
+        steps: 1000,
+    };
+    assert_eq!(
+        oracle::relate(ExBudget { mem: 50, cpu: 2500 }, declared),
+        BudgetRelation::Over {
+            mem: -50,
+            steps: 1500
+        }
+    );
+    assert_eq!(
+        oracle::relate(ExBudget { mem: 400, cpu: 10 }, declared),
+        BudgetRelation::Over {
+            mem: 300,
+            steps: -990
+        }
+    );
+}
+
+#[test]
+fn test_the_relation_prints_its_case_and_the_slack() {
+    assert_eq!(BudgetRelation::Equal.to_string(), "EQUAL");
+    assert_eq!(
+        BudgetRelation::Under { mem: 10, steps: 0 }.to_string(),
+        "UNDER by mem=10 steps=0"
+    );
+    assert_eq!(
+        BudgetRelation::Over { mem: -10, steps: 1 }.to_string(),
+        "OVER by mem=-10 steps=1 -- DEFECT"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Aggregation: a reading, and a census
+// ---------------------------------------------------------------------------
+
+/// A redeemer reading with the given relation, for the aggregation tests: the
+/// aggregates read only the relation and the error flag.
+fn synthetic(relation: BudgetRelation, errored: bool) -> oracle::RedeemerBudget {
+    oracle::RedeemerBudget {
+        purpose: "spend",
+        index: 0,
+        language: "PlutusV2",
+        script_hash: "00".repeat(28),
+        application: oracle::Application::V1V2WithDatum,
+        declared: pallas_primitives::conway::ExUnits {
+            mem: 100,
+            steps: 1000,
+        },
+        replayed: ExBudget {
+            mem: 100,
+            cpu: 1000,
+        },
+        relation,
+        steps: 1,
+        errored,
+    }
+}
+
+fn synthetic_reading(redeemers: Vec<oracle::RedeemerBudget>) -> oracle::TxBudgetReading {
+    oracle::TxBudgetReading {
+        tx_hash: "11".repeat(32),
+        epoch_no: 500,
+        ledger_era: Some("Babbage".into()),
+        leaves_resolved: 1,
+        redeemers,
+    }
+}
+
+#[test]
+fn test_a_transaction_agrees_only_when_every_redeemer_fits_and_none_errored() {
+    let under = BudgetRelation::Under { mem: 1, steps: 1 };
+    let over = BudgetRelation::Over { mem: 0, steps: 1 };
+
+    assert!(
+        !synthetic_reading(vec![]).agrees(),
+        "a transaction with no reading cannot agree: that would be agreement by absence"
+    );
+    assert!(synthetic_reading(vec![synthetic(BudgetRelation::Equal, false)]).agrees());
+    assert!(synthetic_reading(vec![
+        synthetic(BudgetRelation::Equal, false),
+        synthetic(under, false)
+    ])
+    .agrees());
+    assert!(
+        !synthetic_reading(vec![
+            synthetic(BudgetRelation::Equal, false),
+            synthetic(over, false)
+        ])
+        .agrees(),
+        "one OVER redeemer is a defect for the whole transaction"
+    );
+    assert!(
+        !synthetic_reading(vec![synthetic(BudgetRelation::Equal, true)]).agrees(),
+        "a script that evaluated to ERROR does not agree even when its budget fits"
+    );
+}
+
+#[test]
+fn test_the_counts_split_a_population_by_relation_and_error() {
+    let a = synthetic_reading(vec![
+        synthetic(BudgetRelation::Over { mem: 5, steps: -2 }, false),
+        synthetic(BudgetRelation::Under { mem: 4, steps: 30 }, true),
+    ]);
+    let b = synthetic_reading(vec![
+        synthetic(BudgetRelation::Under { mem: 20, steps: 7 }, false),
+        synthetic(BudgetRelation::Equal, true),
+    ]);
+    assert_eq!(a.over_count(), 1);
+    assert_eq!(a.exact_count(), 0);
+    assert_eq!(b.over_count(), 0);
+    assert_eq!(b.exact_count(), 1);
+
+    let census = oracle::Census {
+        transactions_read: 3,
+        transactions_with_scripts: 2,
+        readings: vec![a, b],
+        not_measured: vec![],
+    };
+    assert_eq!(census.redeemer_count(), 4);
+    assert_eq!(census.exact_count(), 1);
+    assert_eq!(census.under_count(), 2);
+    assert_eq!(census.over_count(), 1);
+    assert_eq!(census.errored_count(), 2);
+    assert_eq!(
+        census.max_under(),
+        (20, 30),
+        "the largest slack is taken per axis, across every UNDER redeemer"
+    );
+
+    let report = oracle::render_census(&census);
+    for needle in [
+        "3 transaction(s) read, 2 with a script execution, 4 redeemer(s) replayed",
+        "EQUAL  1",
+        "UNDER  2 (largest slack mem=20 steps=30)",
+        "OVER   1",
+        "script evaluated to ERROR: 2",
+        "NOT MEASURED: none",
+    ] {
+        assert!(report.contains(needle), "missing `{needle}`:\n{report}");
+    }
+}
+
+#[test]
+fn test_the_census_counts_every_transaction_it_replays() {
+    let census = oracle::census_over_hashes(&fixtures(), &corpus_hashes(), AccountingFault::none());
+    let distinct = CORPUS
+        .iter()
+        .map(|e| e.tx)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    assert_eq!(
+        census.transactions_with_scripts, distinct,
+        "every corpus transaction executes a script and was replayed"
+    );
+    assert_eq!(census.readings.len(), distinct);
+    assert_eq!(
+        census.max_under(),
+        (1_451_396, 1_010_332_195),
+        "the largest slack in the corpus is the over-declared PlutusV2 spend's"
+    );
+
+    let report = oracle::render_census(&census);
+    for e in CORPUS {
+        assert!(
+            report.contains(&format!("transaction {}", e.tx)),
+            "the census report must name {}:\n{report}",
+            e.tx
+        );
+    }
+    for needle in [
+        format!(
+            "{distinct} transaction(s) read, {distinct} with a script execution, {} redeemer(s) \
+             replayed",
+            CORPUS.len()
+        ),
+        format!("EQUAL  {EXACT_REDEEMERS}"),
+        format!("UNDER  {UNDER_REDEEMERS} (largest slack mem=1451396 steps=1010332195)"),
+        "OVER   0".to_string(),
+        "NOT MEASURED: none".to_string(),
+    ] {
+        assert!(report.contains(&needle), "missing `{needle}`:\n{report}");
+    }
+}
+
+#[test]
+fn test_one_transactions_report_names_what_was_charged_and_how_it_compared() {
+    let src = fixtures();
+    let r = oracle::replay_from_source(&src, FIRST_PLUTUS, 290, AccountingFault::none()).unwrap();
+    let report = oracle::render(&r);
+    for needle in [
+        format!("transaction {FIRST_PLUTUS}\n"),
+        "epoch 290 (era Alonzo)".to_string(),
+        "1 redeemer(s)".to_string(),
+        format!("spend[0] PlutusV1 script {}", r.redeemers[0].script_hash),
+        "applied ((script datum) redeemer) context".to_string(),
+        format!(
+            "declared mem={} steps={}",
+            r.redeemers[0].declared.mem, r.redeemers[0].declared.steps
+        ),
+        "EQUAL".to_string(),
+        "-- 1 of 1 exact, 0 over the declaration".to_string(),
+    ] {
+        assert!(report.contains(&needle), "missing `{needle}`:\n{report}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The census over a height range
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_a_census_over_the_captured_window_replays_the_script_transaction_in_it() {
+    use codetracer_cardano_recorder::fixture::ALONZO_WINDOW;
+
+    let src = fixtures();
+    let (lo, hi) = ALONZO_WINDOW;
+    let blocks = src.blocks_in_range(lo, hi).unwrap();
+    let hashes: Vec<String> = blocks.iter().map(|b| b.hash.clone()).collect();
+    let rows = src.block_txs(&hashes).unwrap();
+
+    let census = oracle::census_over_range(&src, lo, hi, AccountingFault::none()).unwrap();
+    assert_eq!(
+        census.transactions_read,
+        rows.len(),
+        "every transaction the window enumerates is read"
+    );
+    assert_eq!(census.transactions_with_scripts, census.readings.len());
+
+    // The window holds the earliest Plutus execution, whose bytes are
+    // captured: it is replayed, and equal to the chain's units.
+    let first = census
+        .readings
+        .iter()
+        .find(|r| r.tx_hash == FIRST_PLUTUS)
+        .unwrap_or_else(|| {
+            panic!(
+                "the earliest Plutus execution is in the window and was not replayed; \
+                 NOT MEASURED: {:#?}",
+                census.not_measured
+            )
+        });
+    assert_eq!(first.redeemers.len(), 1);
+    assert_eq!(first.redeemers[0].relation, BudgetRelation::Equal);
+    assert!(census
+        .not_measured
+        .iter()
+        .all(|n| n.tx_hash != FIRST_PLUTUS));
+}
+
+// ---------------------------------------------------------------------------
+// Resolved inputs: reference scripts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_a_reference_script_of_each_plutus_language_resolves_to_that_language() {
+    use codetracer_cardano_recorder::chain::{ScriptRow, UtxoRef, UtxoRow};
+    use pallas_primitives::conway::{PseudoScript, TransactionOutput};
+
+    let row = |script_type: &str, bytes: Option<Vec<u8>>| UtxoRow {
+        reference: UtxoRef::new(
+            "7510385def92ad50602b75e519f733ed2acd248610aa5f920218ce8010acd4b4",
+            0,
+        ),
+        is_spent: false,
+        address: "addr1w984jz3aszhqxy466zmy64qv8l6ssrnhy58fm06sz93sq9s9edd6l".into(),
+        value_lovelace: 2_000_000,
+        assets: vec![],
+        datum_hash: None,
+        inline_datum: None,
+        reference_script: Some(ScriptRow {
+            script_hash: "ab".repeat(28),
+            script_type: script_type.into(),
+            bytes,
+        }),
+    };
+    let bytes = vec![0x4d, 0x01, 0x00, 0x00];
+
+    for (script_type, expected) in [("plutusV1", 1u8), ("plutusV2", 2), ("plutusV3", 3)] {
+        let resolved = oracle::resolved_input(&row(script_type, Some(bytes.clone())))
+            .unwrap_or_else(|e| panic!("a {script_type} reference script must resolve: {e:#}"));
+        let TransactionOutput::PostAlonzo(out) = resolved.output else {
+            panic!("a resolved input is a post-Alonzo output");
+        };
+        let script = out.script_ref.expect("the reference script is carried").0;
+        let (language, carried) = match script {
+            PseudoScript::PlutusV1Script(s) => (1u8, s.0.to_vec()),
+            PseudoScript::PlutusV2Script(s) => (2, s.0.to_vec()),
+            PseudoScript::PlutusV3Script(s) => (3, s.0.to_vec()),
+            PseudoScript::NativeScript(_) => (0, vec![]),
+        };
+        assert_eq!(
+            language, expected,
+            "a {script_type} reference script resolved as another language"
+        );
+        assert_eq!(carried, bytes, "the script bytes are carried unchanged");
+    }
+
+    let err = oracle::resolved_input(&row("timelock", Some(bytes.clone())))
+        .expect_err("a native script is not a Plutus language this evaluator runs");
+    assert!(
+        format!("{err:#}").contains("not a Plutus language"),
+        "{err:#}"
+    );
+
+    let err = oracle::resolved_input(&row("plutusV2", None))
+        .expect_err("a reference script without bytes cannot be executed");
+    assert!(format!("{err:#}").contains("with no bytes"), "{err:#}");
+}
