@@ -16,6 +16,7 @@ test: build-ct-print
   bash tests/verify-cargo-lock-matches-trace-format.sh
   cargo test --locked
   bash tests/verify-cli-convention-no-silent-skip.sh
+  bash tests/verify-cli-convention-honours-target-dir.sh
 
 t: test
 
@@ -39,6 +40,14 @@ build-ct-print:
 # ci-test-audit: covered-by test
 verify-cli-convention:
   bash tests/verify-cli-convention-no-silent-skip.sh
+
+# The CLI-convention verifier must run the binary Cargo built wherever
+# CARGO_TARGET_DIR points, not a hard-coded target/debug one. Reuses an
+# exported CARGO_TARGET_DIR outside the checkout; otherwise builds into a
+# scratch directory. `test` runs the same script.
+# ci-test-audit: covered-by test
+verify-cli-target-dir:
+  bash tests/verify-cli-convention-honours-target-dir.sh
 
 # The committed Cargo.lock must be exactly the lock of the trace-format tree
 # repro.lock pins and of the sibling checkout (see the script header).

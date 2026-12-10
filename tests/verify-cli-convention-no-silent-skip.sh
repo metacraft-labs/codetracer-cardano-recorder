@@ -74,11 +74,22 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # script stays focused on verification results.
 ( cd "${REPO_ROOT}" && cargo build --locked --quiet )
 
-BIN="${REPO_ROOT}/target/debug/codetracer-cardano-recorder"
-if [[ ! -x "${BIN}" ]]; then
-  echo "ERROR: recorder binary not found at ${BIN}" >&2
-  exit 1
-fi
+# Run the recorder through Cargo rather than from a hard-coded
+# `target/debug/` path. Cargo writes to whatever target directory its
+# configuration selects — `CARGO_TARGET_DIR`, `build.target-dir` in a
+# `.cargo/config.toml`, or `--target-dir` — and some CI hosts point
+# `CARGO_TARGET_DIR` outside the checkout, so `target/debug/` is not
+# where the binary lands there. Worse, a checkout that also holds an
+# older `target/debug/` build would have that stale binary verified
+# instead of the one just compiled. `cargo run` resolves the same
+# directory the build above used. A missing or failing build is still a
+# hard failure: `set -e` stops the script, and each command substitution
+# below aborts on a non-zero exit.
+# See https://doc.rust-lang.org/cargo/reference/build-cache.html
+recorder() {
+  ( cd "${REPO_ROOT}" &&
+    cargo run --locked --quiet --bin codetracer-cardano-recorder -- "$@" )
+}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -118,7 +129,7 @@ assert_present() {
 # Top-level --help
 # ---------------------------------------------------------------------------
 
-TOP_HELP="$("${BIN}" --help)"
+TOP_HELP="$(recorder --help)"
 
 assert_absent "--format" "top-level --help" "${TOP_HELP}"
 assert_absent "CODETRACER_FORMAT" "top-level --help" "${TOP_HELP}"
@@ -130,7 +141,7 @@ assert_present "ct print" "top-level --help" "${TOP_HELP}"
 # `record` subcommand --help
 # ---------------------------------------------------------------------------
 
-RECORD_HELP="$("${BIN}" record --help)"
+RECORD_HELP="$(recorder record --help)"
 
 assert_absent "--format" "record --help" "${RECORD_HELP}"
 assert_absent "CODETRACER_FORMAT" "record --help" "${RECORD_HELP}"
@@ -140,7 +151,7 @@ assert_present "--out-dir" "record --help" "${RECORD_HELP}"
 # `replay` subcommand --help
 # ---------------------------------------------------------------------------
 
-REPLAY_HELP="$("${BIN}" replay --help)"
+REPLAY_HELP="$(recorder replay --help)"
 
 assert_absent "--format" "replay --help" "${REPLAY_HELP}"
 assert_absent "CODETRACER_FORMAT" "replay --help" "${REPLAY_HELP}"
@@ -150,7 +161,7 @@ assert_present "--out-dir" "replay --help" "${REPLAY_HELP}"
 # --version output
 # ---------------------------------------------------------------------------
 
-VERSION_OUT="$("${BIN}" --version)"
+VERSION_OUT="$(recorder --version)"
 assert_present "codetracer-cardano-recorder" "--version output" "${VERSION_OUT}"
 
 # ---------------------------------------------------------------------------
@@ -162,7 +173,7 @@ assert_present "codetracer-cardano-recorder" "--version output" "${VERSION_OUT}"
 # never silently skip when it does not.
 
 for SUB in enumerate provenance eras prestate-strategy fixtures budget-oracle compile-corpus; do
-  SUB_HELP="$("${BIN}" "${SUB}" --help)"
+  SUB_HELP="$(recorder "${SUB}" --help)"
   assert_absent "--format" "${SUB} --help" "${SUB_HELP}"
   assert_absent "CODETRACER_FORMAT" "${SUB} --help" "${SUB_HELP}"
 done
@@ -171,11 +182,11 @@ done
 # the environment.  `fixtures` deliberately does not: it reads only committed
 # captures and has nothing to opt in to.
 for SUB in enumerate provenance eras prestate-strategy budget-oracle compile-corpus; do
-  SUB_HELP="$("${BIN}" "${SUB}" --help)"
+  SUB_HELP="$(recorder "${SUB}" --help)"
   assert_present "--live" "${SUB} --help" "${SUB_HELP}"
 done
 
-FIXTURES_HELP="$("${BIN}" fixtures --help)"
+FIXTURES_HELP="$(recorder fixtures --help)"
 assert_absent "--live" "fixtures --help" "${FIXTURES_HELP}"
 
 # ---------------------------------------------------------------------------
@@ -185,24 +196,24 @@ assert_absent "--live" "fixtures --help" "${FIXTURES_HELP}"
 # Every committed capture must still hold the hash identity it declares.  This
 # is the one check that says the fixtures are the chain's bytes, so the lint
 # runs it rather than leaving it to the test binary alone.
-FIXTURES_OUT="$("${BIN}" fixtures 2>&1)"
+FIXTURES_OUT="$(recorder fixtures 2>&1)"
 assert_present "0 broken" "fixtures output" "${FIXTURES_OUT}"
 assert_present "ANCHORED" "fixtures output" "${FIXTURES_OUT}"
 
 # The default must be offline, and must say so.
-ENUM_OUT="$("${BIN}" enumerate 2>&1)"
+ENUM_OUT="$(recorder enumerate 2>&1)"
 assert_present "koios-fixture" "enumerate output" "${ENUM_OUT}"
 assert_present "MEASURED:" "enumerate output" "${ENUM_OUT}"
 
 # The declared prestate strategy must be the §1.4 token, from the binary.
-PRESTATE_OUT="$("${BIN}" prestate-strategy 2>&1)"
+PRESTATE_OUT="$(recorder prestate-strategy 2>&1)"
 assert_present "hydrated-from-node" "prestate-strategy output" "${PRESTATE_OUT}"
 assert_present "REFUTED" "prestate-strategy output" "${PRESTATE_OUT}"
 assert_absent "NOT MEASURED" "prestate-strategy output" "${PRESTATE_OUT}"
 
 # Both floors must be reported, separately.  A run that printed one of them
 # would be the silent collapse this milestone measured apart.
-ERAS_OUT="$("${BIN}" eras 2>&1)"
+ERAS_OUT="$(recorder eras 2>&1)"
 assert_present "acquisition floor" "eras output" "${ERAS_OUT}"
 assert_present "script-tracing floor" "eras output" "${ERAS_OUT}"
 
@@ -211,7 +222,7 @@ assert_present "script-tracing floor" "eras output" "${ERAS_OUT}"
 # printed "AGREES" without the counts would hide an empty population, and
 # `NOT MEASURED: none` is the line that says no transaction was quietly
 # dropped from the census.
-BUDGET_OUT="$("${BIN}" budget-oracle 2>&1)"
+BUDGET_OUT="$(recorder budget-oracle 2>&1)"
 assert_present "koios-fixture" "budget-oracle output" "${BUDGET_OUT}"
 assert_present "EQUAL" "budget-oracle output" "${BUDGET_OUT}"
 assert_present "UNDER" "budget-oracle output" "${BUDGET_OUT}"
@@ -233,7 +244,7 @@ assert_present "epoch 664 (era Conway)" "budget-oracle output" "${BUDGET_OUT}"
 # without naming the compiler could be the old source-simulating path, and one
 # that printed a ratio without its refusals would be reporting over a narrowed
 # corpus.
-COMPILE_OUT="$("${BIN}" compile-corpus 2>&1)"
+COMPILE_OUT="$(recorder compile-corpus 2>&1)"
 assert_present "koios-fixture" "compile-corpus output" "${COMPILE_OUT}"
 assert_present "the real Aiken compiler (aiken-lang" "compile-corpus output" "${COMPILE_OUT}"
 assert_present "epoch 664 (era Conway)" "compile-corpus output" "${COMPILE_OUT}"
