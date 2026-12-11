@@ -86,8 +86,13 @@ The recorder is structured around the following modules in `src/`:
 ### Testing
 
 ```bash
+just build-ct-print
 cargo test
 ```
+
+The tests read their recordings back with `ct-print`, built from the sibling
+`../codetracer-trace-format-nim` checkout, and fail when it is missing.
+`just test` builds it first and runs the whole suite.
 
 Test programs live in:
 
