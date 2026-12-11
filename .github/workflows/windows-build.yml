@@ -66,5 +66,12 @@ jobs:
 
       - name: Check
         run: dev-exec cargo check
+      - name: Build ct-print
+        # The cargo tests read their recordings back with ct-print at
+        # ../codetracer-trace-format-nim/ct-print, and FAIL when it is absent,
+        # so it is built first, by the recipe `just test` runs first. It comes
+        # after `cargo check`, whose build scripts install the Nim packages
+        # (stew, results) this compile imports.
+        run: dev-exec just build-ct-print
       - name: Test
         run: dev-exec cargo test

@@ -30,7 +30,7 @@ test-rust: build-ct-print
 # `../codetracer-trace-format-nim/ct-print`. Cargo rebuilds the recorder's
 # writer from that checkout's sources by itself, and nothing rebuilds this
 # binary, so without this recipe an old one refuses what the writer now writes,
-# and an absent one turns those tests into skips. The sibling's `buildCtPrint`
+# and an absent one fails those tests. The sibling's `buildCtPrint`
 # nimble task owns the compile flags and resolves that package's Nim
 # dependencies. The compile runs every time, and is the staleness check.
 build-ct-print:
