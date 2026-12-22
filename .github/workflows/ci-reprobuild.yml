@@ -85,8 +85,9 @@ jobs:
           token-owner: metacraft-labs aiken-lang
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
-          attic-cache: ${{ vars.ATTIC_CACHE }}
+          # Read the private cache only: without `attic-cache` nothing is
+          # uploaded from this job.
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN }}
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
 
       - name: repro build
