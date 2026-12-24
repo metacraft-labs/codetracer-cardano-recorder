@@ -65,7 +65,7 @@ jobs:
           permission-contents: read
 
       - name: Setup dev env
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
           env-flavor: nix
           gh-token: ${{ steps.ci_token.outputs.token }}
