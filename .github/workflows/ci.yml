@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: metacraft-labs/devops-modules/.github/workflows/reusable-recorder-ci.yml@651ef50cd7c9b806c1356a6b7a1a70e18e3427d0 # agents
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-recorder-ci.yml@31dde49b5311f36ace69d187f48174a08bfb1867 # agents
     with:
       prepare-recipe: prepare-ci
       # `.github/sibling-repos` names `aiken-lang/stdlib`; setup-dev-env
