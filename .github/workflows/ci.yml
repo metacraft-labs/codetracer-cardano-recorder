@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   ci:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/devops-modules/.github/workflows/reusable-recorder-ci.yml@31dde49b5311f36ace69d187f48174a08bfb1867 # agents
     with:
       prepare-recipe: prepare-ci
@@ -45,6 +46,7 @@ jobs:
   # on the package just built. `verify-package` is strict: a missing tool
   # fails the job instead of passing it vacuously.
   packaging:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Verify packaging sources
     runs-on: [self-hosted, linux, x64]
     steps:
