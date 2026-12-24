@@ -46,11 +46,15 @@ jobs:
     steps:
       - name: Generate CI token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
+          repositories: |
+            codetracer-trace-format
+            codetracer-trace-format-nim
+          permission-contents: read
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -66,6 +70,10 @@ jobs:
         with:
           env-flavor: nix
           gh-token: ${{ steps.app-token.outputs.token }}
+          # The repositories the token reads.
+          repositories: |
+            codetracer-trace-format
+            codetracer-trace-format-nim
           # Re-mints the job's Nix GitHub credential before the one-hour
           # App token expires (setup-dev-env's credential broker).
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
@@ -105,8 +113,27 @@ jobs:
           rm -rf "$DEST"
           cp -a "$SRC" "$DEST"
 
+      - name: Generate a token for codetracer's private sources
+        # The codetracer build below reads these through its flake inputs.
+        id: codetracer-sources
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: |
+            codetracer-native-backend
+            codetracer-native-recorder
+            codetracer-visual-replay
+            lldb-sys.rs
+          permission-contents: read
+
       - name: Build codetracer
+        env:
+          SOURCES_TOKEN: ${{ steps.codetracer-sources.outputs.token }}
         run: |
+          # For this step's Nix only. The job's own Nix settings stay.
+          export NIX_CONFIG="${NIX_CONFIG:-}"$'\n'"access-tokens = github.com=${SOURCES_TOKEN}"
           cd "$GITHUB_WORKSPACE/../codetracer"
           NIM_SRC="$GITHUB_WORKSPACE/../codetracer-trace-format-nim"
           echo "Locked Nim source commit: $(git -C "$NIM_SRC" rev-parse HEAD)"
