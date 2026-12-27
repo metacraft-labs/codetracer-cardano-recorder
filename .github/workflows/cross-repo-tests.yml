@@ -67,7 +67,7 @@ jobs:
         # codetracer + the extension (empty => lock). nix-blockchain-development
         # is cloned bare (no override) for the recorder_exec mcl-blockchain
         # flake override patched in below.
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@021577a76ba4b2beb7fbffd6916f7d11e903c3be
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
         with:
           env-flavor: nix
           gh-token: ${{ steps.app-token.outputs.token }}
@@ -75,8 +75,8 @@ jobs:
           repositories: |
             codetracer-trace-format
             codetracer-trace-format-nim
-          # Re-mints the job's Nix GitHub credential before the one-hour
-          # App token expires (setup-dev-env's credential broker).
+          # setup-dev-env mints its own token from the App, limited to those
+          # repositories, for its own steps only.
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           app-private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           substituters: ${{ vars.SUBSTITUTERS }}
