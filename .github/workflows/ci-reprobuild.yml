@@ -29,6 +29,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Linux ARM leg runs on GitHub's hosted ubuntu-24.04-arm when this job
+  # says so, and on a self-hosted runner if not. The leg is a job of its own,
+  # reprobuild-linux-arm64, which names no secret.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   reprobuild:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test
@@ -39,9 +51,6 @@ jobs:
           - os: linux
             arch: x64
             runner: [self-hosted, linux, x64]
-          - os: linux
-            arch: arm64
-            runner: [self-hosted, linux, arm64]
           - os: macos
             arch: arm64
             runner: [self-hosted, macos, arm64]
@@ -140,6 +149,54 @@ jobs:
       # fails earlier than x64, and x64 fails for an unrelated project-level reason
       # (`cannot open file: results`, codetracer_ct_print.nim(24, 8)). These
       # artifacts are the only way to find out why any of it actually fails.
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reprobuild-logs-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            .repro/build/*/build-failure-report.json
+            .repro/build/*/build-engine-cache/actions/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+  # The Linux ARM leg, on the runner choose-linux-arm64 picks. It names no
+  # secret: its token is the job's own, which can only read, and every
+  # repository it fetches is public. It has no access to the private binary
+  # cache. Its steps are otherwise reprobuild's.
+  reprobuild-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
+    name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: arm64
+    runs-on: ${{ fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup dev env (reprobuild flavor)
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        with:
+          env-flavor: reprobuild
+          gh-token: ${{ github.token }}
+          token-owner: metacraft-labs aiken-lang
+
+      - name: repro build
+        run: dev-exec repro build
+
+      - name: repro test
+        run: dev-exec repro test
+
+      - name: just test (cross-check)
+        run: dev-exec just test
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
