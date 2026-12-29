@@ -4059,6 +4059,125 @@ fn test_format_flag_rejected_by_clap() {
     );
 }
 
+/// `--out-dir` wins over `CODETRACER_CARDANO_RECORDER_OUT_DIR`.
+/// README and `record --help`: the CLI flag always wins.
+#[test]
+fn test_cli_out_dir_flag_wins_over_env() {
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    let flag_dir = tmp_dir.path().join("via-flag");
+    let env_dir = tmp_dir.path().join("via-env");
+    let source_path = test_programs_dir().join("flow_test.ak");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_codetracer-cardano-recorder"))
+        .args(["record"])
+        .arg(&source_path)
+        .args(["--out-dir"])
+        .arg(&flag_dir)
+        .env("CODETRACER_CARDANO_RECORDER_OUT_DIR", &env_dir)
+        .env_remove("CODETRACER_CARDANO_RECORDER_DISABLED")
+        .output()
+        .expect("failed to run recorder");
+
+    assert!(
+        output.status.success(),
+        "record should succeed when both --out-dir and the env fallback are set; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        flag_dir.is_dir(),
+        "--out-dir {:?} was not written; the env fallback {:?} must not win when the flag is set",
+        flag_dir,
+        env_dir
+    );
+    assert_valid_ct_file(&flag_dir);
+    assert!(
+        !env_dir.exists() || ct_files_in(&env_dir).is_empty(),
+        "--out-dir must win over CODETRACER_CARDANO_RECORDER_OUT_DIR; env dir {:?} holds {:?}",
+        env_dir,
+        env_dir.exists().then(|| ct_files_in(&env_dir))
+    );
+}
+
+/// A missing source file must fail the CLI, name the path, and write nothing.
+#[test]
+fn test_cli_record_missing_source_fails() {
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    let missing = tmp_dir.path().join("no-such-program.ak");
+    let out_dir = tmp_dir.path().join("traces");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_codetracer-cardano-recorder"))
+        .args(["record"])
+        .arg(&missing)
+        .args(["--out-dir"])
+        .arg(&out_dir)
+        .env_remove("CODETRACER_CARDANO_RECORDER_DISABLED")
+        .output()
+        .expect("failed to run recorder");
+
+    assert!(
+        !output.status.success(),
+        "record of a missing source must fail; stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("source file not found"),
+        "missing-source error must say the file was not found; got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("no-such-program.ak"),
+        "missing-source error must name the path; got:\n{stderr}"
+    );
+    assert!(
+        !out_dir.exists() || ct_files_in(&out_dir).is_empty(),
+        "a missing source must not leave a .ct container in {:?}",
+        out_dir
+    );
+}
+
+/// A source the recorder refuses must fail the CLI and leave no `.ct`.
+/// Library tests already cover `recorder::record`; this pins the process
+/// exit status a user sees.
+#[test]
+fn test_cli_record_refused_source_exits_nonzero() {
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    let source_path = tmp_dir.path().join("refused.ak");
+    std::fs::write(
+        &source_path,
+        "fn compute() -> Int {\n  let p = (7, 11)\n  let first = p.0\n  first\n}\n\n\
+         test t() {\n  compute() == 7\n}\n",
+    )
+    .expect("the module must be writable");
+    let out_dir = tmp_dir.path().join("traces");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_codetracer-cardano-recorder"))
+        .args(["record"])
+        .arg(&source_path)
+        .args(["--out-dir"])
+        .arg(&out_dir)
+        .env_remove("CODETRACER_CARDANO_RECORDER_DISABLED")
+        .output()
+        .expect("failed to run recorder");
+
+    assert!(
+        !output.status.success(),
+        "record of a refused source must fail; stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`p.0` is not a tuple projection"),
+        "the CLI must surface the recorder's refusal; got:\n{stderr}"
+    );
+    assert!(
+        !out_dir.exists() || ct_files_in(&out_dir).is_empty(),
+        "a refused source must not leave a .ct container in {:?}",
+        out_dir
+    );
+}
+
 // ---------------------------------------------------------------------------
 // UPLC evaluation tests (pure unit tests, no trace writer)
 // ---------------------------------------------------------------------------
