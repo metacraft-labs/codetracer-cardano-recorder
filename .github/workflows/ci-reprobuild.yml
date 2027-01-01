@@ -186,6 +186,7 @@ jobs:
         with:
           env-flavor: reprobuild
           gh-token: ${{ github.token }}
+          repositories: codetracer-cardano-recorder
           token-owner: metacraft-labs aiken-lang
 
       - name: repro build
