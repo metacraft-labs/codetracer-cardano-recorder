@@ -105,7 +105,7 @@ const DEFAULT_OUT_DIR: &str = "./ct-traces/";
 // CLI definition
 // ---------------------------------------------------------------------------
 
-/// CodeTracer Aiken/Cardano recorder -- record Aiken smart contract execution traces.
+/// CodeTracer Aiken/Cardano recorder -- record simulations of Aiken source files.
 ///
 /// Traces are always written in the canonical CTFS multi-stream format.
 /// To convert a recorded `.ct` bundle to JSON / text for inspection, use
@@ -114,9 +114,9 @@ const DEFAULT_OUT_DIR: &str = "./ct-traces/";
 #[command(
     name = "codetracer-cardano-recorder",
     version,
-    about = "Record Aiken smart contract execution traces for CodeTracer (CTFS-only). \
+    about = "Record simulations of Aiken source files for CodeTracer (CTFS-only). \
              Use `ct print` from codetracer-trace-format-nim for human-readable conversion.",
-    long_about = "Record Aiken smart contract execution traces for CodeTracer.\n\
+    long_about = "Record simulations of Aiken source files for CodeTracer.\n\
                   \n\
                   Output is always written in the canonical CodeTracer CTFS\n\
                   multi-stream format. Use `ct print` (shipped with the\n\
@@ -135,18 +135,21 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Record execution of an Aiken program.
+    /// Record a simulation of an Aiken source file.
     ///
-    /// Parses the given .ak source file, evaluates variable assignments,
-    /// captures the execution trace, and writes a CTFS bundle to
-    /// `--out-dir`.
+    /// Parses the given .ak source file, simulates it from `main` or from its
+    /// `test` blocks and writes the steps as a CTFS bundle to `--out-dir`. The
+    /// Aiken compiler is not called, so this is not what the chain executes:
+    /// hash functions return zero bytes, a signature check is always true, and
+    /// `!=` on integers gives the result of `==`.
     Record(RecordArgs),
 
-    /// Replay a Plutus validator from an on-chain Cardano transaction.
+    /// Check the scripts of an on-chain Cardano transaction; writes no trace.
     ///
-    /// Fetches the transaction via the Blockfrost API, extracts the Plutus
-    /// script and its arguments (datum, redeemer, script context), and
-    /// traces the validator execution through the UPLC CEK machine.
+    /// Runs each Plutus script of the transaction through the UPLC CEK machine
+    /// with its datum, redeemer and script context, compares the cost with
+    /// what the transaction declares, and prints the result. Without `--live`,
+    /// only the transactions captured in the repository are available.
     Replay(ReplayArgs),
 
     /// Enumerate blocks and transactions over a bounded height range.
@@ -312,9 +315,7 @@ struct ReplayArgs {
     #[arg(long)]
     blockfrost_key: Option<String>,
 
-    /// Directory where the trace files will be written.
-    ///
-    /// Falls back to `CODETRACER_CARDANO_RECORDER_OUT_DIR` when omitted.
+    /// Accepted but not used: `replay` writes no trace yet.
     #[arg(short = 'o', long)]
     out_dir: Option<PathBuf>,
 

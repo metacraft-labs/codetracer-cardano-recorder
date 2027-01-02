@@ -7,11 +7,13 @@ A recorder for Cardano/Aiken smart contracts that produces [CodeTracer](https://
 
 ### Overview
 
-`codetracer-cardano-recorder` compiles Aiken source files to UPLC
-(Untyped Plutus Lambda Calculus), evaluates them through the CEK machine,
-and captures step-level execution traces in the canonical CodeTracer
-CTFS multi-stream format. It also supports replaying on-chain Cardano
-transactions via the Blockfrost API.
+`codetracer-cardano-recorder` reads an Aiken source file, simulates it
+statement by statement, and writes the steps as a trace in the canonical
+CodeTracer CTFS multi-stream format. The trace shows what the source says, not
+what the chain executes: `record` does not call the Aiken compiler and does not
+run compiled UPLC (Untyped Plutus Lambda Calculus). It can also re-run the scripts of an on-chain
+Cardano mainnet transaction and check them against the transaction; that
+check does not write a trace yet.
 
 ### Building
 
@@ -34,9 +36,18 @@ cargo build
 codetracer-cardano-recorder record <file.ak> --out-dir <dir>
 ```
 
-Parses the `.ak` source file, evaluates variable assignments through the
-UPLC CEK machine, captures the execution trace, and writes a CTFS trace
-bundle to `--out-dir`.
+Parses the `.ak` source file, simulates it from `main` or, without a `main`,
+from its `test` blocks, and writes a CTFS trace bundle to `--out-dir`. A file
+with neither, such as one that holds only a validator, ends with an error.
+Integer arithmetic and integer comparisons are evaluated by the UPLC CEK
+machine; everything else is evaluated by the recorder itself. Some results are
+not real:
+
+- `blake2b_256`, `blake2b_224`, `sha2_256` and `sha3_256` return only zero bytes.
+- `verify_ed25519_signature` always returns true.
+- `a != b` on integers gives the result of `a == b`, so the opposite of the right one.
+
+Do not use such a trace to decide whether a validator accepts a transaction.
 
 The recorder always writes traces in the canonical CodeTracer CTFS
 multi-stream format (a single `.ct` container plus
@@ -44,15 +55,20 @@ multi-stream format (a single `.ct` container plus
 `--format` flag — see "Converting traces" below for human-readable
 output.
 
-#### Replay an on-chain Cardano transaction
+#### Check an on-chain Cardano transaction
 
 ```bash
-codetracer-cardano-recorder replay --tx-hash <tx-hash> [--blockfrost-key <key>]
+codetracer-cardano-recorder replay --tx-hash <tx-hash> [--live]
 ```
 
-Fetches the transaction via the Blockfrost API, extracts the Plutus
-script and its arguments (datum, redeemer, script context), and traces
-the validator execution through the UPLC CEK machine.
+Runs each Plutus script of the transaction through the UPLC CEK machine with
+its datum, redeemer and script context, and compares the cost with what the
+transaction declares. The result is printed; no trace is written. By default
+only the transactions captured in this repository are available; `--live` reads
+others from the public Koios service, without a key.
+
+`--via-blockfrost` uses the Blockfrost API instead, with `--blockfrost-key` or
+`BLOCKFROST_API_KEY`. It prints a summary of the scripts and runs nothing.
 
 #### Converting traces to JSON / text
 
@@ -77,8 +93,8 @@ The recorder is structured around the following modules in `src/`:
 | ---------------- | --------------------------------------------------------- |
 | `main.rs`        | CLI entry point (clap)                                    |
 | `recorder.rs`    | Top-level recording orchestration                         |
-| `tracer.rs`      | Step-level trace capture during CEK machine evaluation    |
-| `source_map.rs`  | Mapping between UPLC nodes and Aiken source locations     |
+| `tracer.rs`      | Simulation of the Aiken source and its step-level trace   |
+| `source_map.rs`  | Byte offset to line number in a source file; not used yet |
 | `blockfrost.rs`  | Blockfrost API client for fetching on-chain transactions  |
 | `transaction.rs` | Transaction reconstruction and script argument extraction |
 | `lib.rs`         | Public library API                                        |
@@ -112,7 +128,7 @@ defined in `Recorder-CLI-Conventions.md` §5:
 | `CODETRACER_CARDANO_RECORDER_OUT_DIR`   | `--out-dir`        | Fallback output directory when `--out-dir` is omitted. The CLI flag always wins.                  |
 | `CODETRACER_CARDANO_RECORDER_DISABLED`  | —                  | Set to `1` or `true` to run the recorder in pass-through mode (no trace artefacts written).       |
 | `CODETRACER_CARDANO_RECORDER_LOG_LEVEL` | —                  | Recorder log verbosity (advisory; the Cardano recorder currently logs to stderr unconditionally). |
-| `BLOCKFROST_API_KEY`                    | `--blockfrost-key` | Blockfrost API key, required for the `replay` subcommand.                                         |
+| `BLOCKFROST_API_KEY`                    | `--blockfrost-key` | Blockfrost API key, needed only for `replay --via-blockfrost`.                                    |
 
 ### Contributing
 
