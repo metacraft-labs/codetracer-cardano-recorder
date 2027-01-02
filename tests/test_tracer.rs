@@ -4397,3 +4397,56 @@ test bool_and_let_timing() {
         ]
     );
 }
+
+/// `!=` is the opposite of `==`, with a plain variable and with a call on one side.
+#[test]
+fn test_not_equal_is_the_opposite_of_equal() {
+    let source = "\
+fn double(n: Int) -> Int {
+  n * 2
+}
+
+test not_equal() {
+  let n = 21
+  let var_same = n != 21
+  let var_other = n != 20
+  let call_same = double(21) != 42
+  let call_other = double(21) != 41
+  let call_equal = double(21) == 42
+  call_equal
+}
+";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("not_equal.ak");
+    std::fs::write(&src_path, source).expect("write source");
+    let out_dir = dir.path().join("trace");
+    run_tracer_on_file(&src_path, &out_dir);
+
+    let ct = assert_valid_ct_file(&out_dir);
+    let events = codetracer_trace_reader::ctfs_reader::read_trace_from_ctfs(&ct).expect("decode");
+    let mut names: Vec<String> = Vec::new();
+    let mut seen: Vec<(String, bool)> = Vec::new();
+    for event in &events {
+        match event {
+            codetracer_trace_types::TraceLowLevelEvent::VariableName(name) => {
+                names.push(name.clone());
+            }
+            codetracer_trace_types::TraceLowLevelEvent::Value(record) => {
+                if let (codetracer_trace_types::ValueRecord::Bool { b, .. }, Some(name)) =
+                    (&record.value, names.get(record.variable_id.0))
+                {
+                    seen.push((name.clone(), *b));
+                }
+            }
+            _ => {}
+        }
+    }
+    let wanted = [
+        ("var_same", false),
+        ("var_other", true),
+        ("call_same", false),
+        ("call_other", true),
+        ("call_equal", true),
+    ];
+    assert_eq!(seen, wanted.map(|(name, value)| (name.to_string(), value)));
+}

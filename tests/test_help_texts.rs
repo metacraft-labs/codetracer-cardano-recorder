@@ -26,7 +26,6 @@ fn record_help_says_that_the_source_is_simulated() {
     assert_says(&help, "The Aiken compiler is not called");
     assert_says(&help, "hash functions return zero bytes");
     assert_says(&help, "a signature check is always true");
-    assert_says(&help, "`!=` on integers gives the result of `==`");
 }
 
 #[test]

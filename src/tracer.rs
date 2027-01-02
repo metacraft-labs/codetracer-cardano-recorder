@@ -139,6 +139,24 @@ fn uplc_eq(a: Term<NamedDeBruijn>, b: Term<NamedDeBruijn>) -> Term<NamedDeBruijn
     }
 }
 
+/// Build a UPLC term for `a != b`: `ifThenElse(equalsInteger(a, b), False, True)`.
+/// UPLC has no builtin for it.
+fn uplc_not_eq(a: Term<NamedDeBruijn>, b: Term<NamedDeBruijn>) -> Term<NamedDeBruijn> {
+    let bool_term = |value| Rc::new(Term::Constant(Rc::new(Constant::Bool(value))));
+    Term::Apply {
+        function: Rc::new(Term::Apply {
+            function: Rc::new(Term::Apply {
+                function: Rc::new(Term::Force(Rc::new(Term::Builtin(
+                    DefaultFunction::IfThenElse,
+                )))),
+                argument: Rc::new(uplc_eq(a, b)),
+            }),
+            argument: bool_term(false),
+        }),
+        argument: bool_term(true),
+    }
+}
+
 /// Compile an Aiken expression string into a UPLC term, given known variable
 /// values (which are substituted as integer constants).
 ///
@@ -208,21 +226,7 @@ fn compile_expr_to_uplc(expr: &str, known: &HashMap<String, i64>) -> Option<Term
                 let right_term = compile_expr_to_uplc(right, known)?;
                 return Some(match *op_str {
                     "==" => uplc_eq(left_term, right_term),
-                    "!=" => {
-                        // !(a == b) encoded as: if equalsInteger(a,b) then False else True
-                        // But simpler: use equalsInteger and negate... UPLC doesn't have
-                        // a direct notEquals. We'll use the ifThenElse builtin.
-                        // Actually let's just compute: equalsInteger returns bool,
-                        // but we need to negate. For simplicity, let's evaluate
-                        // a == b and then handle != at the i64 level.
-                        // Since we're building UPLC terms that get evaluated, we need
-                        // a proper UPLC encoding. Let's use a subtraction trick:
-                        // a != b iff equalsInteger(a,b) == False
-                        // But equalsInteger returns a Bool constant, not an Integer.
-                        // Let's not overcomplicate: we don't need != for the test program.
-                        // Fall back for now:
-                        uplc_eq(left_term, right_term)
-                    }
+                    "!=" => uplc_not_eq(left_term, right_term),
                     "<=" => {
                         // lessThanEqualsInteger
                         Term::Apply {
@@ -1964,7 +1968,11 @@ impl AikenTracer {
                             // `eval_expr_via_uplc`: surface CEK errors as
                             // a special event rather than aborting the
                             // trace.
-                            let cmp_term = uplc_eq(uplc_int(l), uplc_int(r));
+                            let (l, r) = (uplc_int(l), uplc_int(r));
+                            let cmp_term = match *op {
+                                "!=" => uplc_not_eq(l, r),
+                                _ => uplc_eq(l, r),
+                            };
                             match eval_uplc_term(cmp_term) {
                                 Ok(result_term) => return Ok(term_to_i64(&result_term)),
                                 Err(err) => {
@@ -3617,6 +3625,26 @@ fn parse_string_literal(expr: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value of an integer expression, as the CEK machine gives it.
+    fn evaluated(expr: &str) -> Option<i64> {
+        let known = HashMap::from([("a".to_string(), 10), ("b".to_string(), 32)]);
+        term_to_i64(&eval_uplc_term(compile_expr_to_uplc(expr, &known)?).ok()?)
+    }
+
+    #[test]
+    fn equal_and_not_equal_are_opposites() {
+        for (expr, wanted) in [
+            ("a == b", 0),
+            ("a != b", 1),
+            ("a == 10", 1),
+            ("a != 10", 0),
+            ("a + 22 != b", 0),
+            ("a + 21 != b", 1),
+        ] {
+            assert_eq!(evaluated(expr), Some(wanted), "{expr}");
+        }
+    }
 
     #[test]
     fn test_parse_functions() {

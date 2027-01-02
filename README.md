@@ -45,7 +45,6 @@ not real:
 
 - `blake2b_256`, `blake2b_224`, `sha2_256` and `sha3_256` return only zero bytes.
 - `verify_ed25519_signature` always returns true.
-- `a != b` on integers gives the result of `a == b`, so the opposite of the right one.
 
 Do not use such a trace to decide whether a validator accepts a transaction.
 

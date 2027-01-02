@@ -140,8 +140,7 @@ enum Commands {
     /// Parses the given .ak source file, simulates it from `main` or from its
     /// `test` blocks and writes the steps as a CTFS bundle to `--out-dir`. The
     /// Aiken compiler is not called, so this is not what the chain executes:
-    /// hash functions return zero bytes, a signature check is always true, and
-    /// `!=` on integers gives the result of `==`.
+    /// hash functions return zero bytes, and a signature check is always true.
     Record(RecordArgs),
 
     /// Check the scripts of an on-chain Cardano transaction; writes no trace.
